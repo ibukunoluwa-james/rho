@@ -1,0 +1,42 @@
+{
+  "name": "rho",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "demo": "tsx scripts/demo.ts",
+    "dev": "tsx scripts/dev.ts",
+    "db:start": "tsx scripts/pg.ts start",
+    "db:stop": "tsx scripts/pg.ts stop",
+    "db:generate": "npm run generate -w @rho/db",
+    "db:migrate": "npm run migrate -w @rho/db",
+    "typecheck": "tsx scripts/typecheck.ts",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "tsx scripts/test.ts",
+    "test:unit": "vitest run --project unit",
+    "test:ui": "playwright test -c test/ui/playwright.config.ts",
+    "load": "tsx scripts/load.ts",
+    "build": "npm run build -w @rho/worker && npm run build -w @rho/web",
+    "check": "npm run lint && npm run typecheck && npm run test"
+  },
+  "overrides": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "@types/node": "^24",
+    "vitest": "^5.1.2",
+    "tsx": "^4.23.16",
+    "@biomejs/biome": "2.6.12",
+    "@playwright/test": "^1.66.1"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "@rho/web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rho/core": "*",
+    "@rho/db": "*",
+    "@rho/engine": "*",
+    "@rho/payments": "*",
+    "@rho/platforms": "*",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "drizzle-orm": "^0.45.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "tailwindcss": "^4.3.5",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/react": "^19",
+    "@types/react-dom": "^19"
+  }
+}

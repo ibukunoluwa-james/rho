@@ -1,0 +1,259 @@
+@import "tailwindcss";
+
+/*
+ * The idea: the light is on for people who are inside. "Lamp" yellow only ever means "inside" or
+ * "paid time". Everything else stays quiet, so the one thing a creator looks for is easy to see.
+ */
+@theme {
+  --font-sans:
+    var(--font-latin), var(--font-latin-ext), ui-sans-serif, system-ui, "Segoe UI", "Noto Sans", sans-serif;
+  --color-wall: light-dark(#eaeff4, #111a26);
+  --color-room: light-dark(#ffffff, #1a2533);
+  --color-ink: light-dark(#17233a, #e9eef5);
+  --color-soft: light-dark(#4b5a70, #a9b6c7);
+  --color-line: light-dark(#c9d3de, #344357);
+  --color-edge: light-dark(#76859a, #7f90a6);
+  --color-lamp: #ffd23f;
+  --color-lamp-ink: #17233a;
+  --color-glow: light-dark(#fff3c4, #3a3417);
+  --color-link: light-dark(#1b4f91, #9cc5f5);
+  --color-stop: light-dark(#a81f2d, #ff9d9d);
+  --color-stop-wash: light-dark(#fbe9ea, #3d1f27);
+  --color-stop-fill: light-dark(#a81f2d, #b83542);
+  --radius-control: 0.375rem;
+  --radius-room: 0.75rem;
+  --text-display: clamp(2.5rem, 1.6rem + 4vw, 4rem);
+  --text-title: clamp(1.625rem, 1.4rem + 1vw, 2.125rem);
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  html {
+    background: var(--color-wall);
+    color: var(--color-ink);
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 5rem;
+  }
+  body {
+    font-family: var(--font-sans);
+    line-height: 1.55;
+    min-height: 100dvh;
+  }
+  h1,
+  h2,
+  h3 {
+    line-height: 1.15;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-link);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  button,
+  summary,
+  label:has(input, select),
+  [role="button"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  ::selection {
+    background: var(--color-lamp);
+    color: var(--color-lamp-ink);
+  }
+}
+
+@layer components {
+  .link {
+    color: var(--color-link);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+  .link:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 1.125rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    font-weight: 600;
+    line-height: 1.25;
+    text-align: center;
+    text-decoration: none;
+  }
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
+    opacity: 0.6;
+  }
+  .btn-main {
+    background: var(--color-ink);
+    color: var(--color-wall);
+  }
+  .btn-main:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--color-ink) 86%, var(--color-link));
+  }
+  /* On the yellow of an open place, which stays yellow in the dark. */
+  .btn-invert {
+    background: var(--color-lamp-ink);
+    color: #ffffff;
+  }
+  .btn-plain {
+    border-color: var(--color-edge);
+    background: var(--color-room);
+    color: var(--color-ink);
+  }
+  .btn-plain:hover:not(:disabled) {
+    border-color: var(--color-ink);
+  }
+  .btn-stop {
+    background: var(--color-stop-fill);
+    color: #fff;
+  }
+  .btn-small {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.75rem;
+    font-size: 0.9375rem;
+  }
+
+  .field {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--color-edge);
+    border-radius: var(--radius-control);
+    background: var(--color-room);
+    color: var(--color-ink);
+    /* 16px, or phones zoom in when the field gets focus. */
+    font-size: 1rem;
+  }
+  .field::placeholder {
+    color: var(--color-soft);
+    opacity: 1;
+  }
+  .choice {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: none;
+    margin-top: 0.15rem;
+    accent-color: var(--color-link);
+  }
+
+  .room {
+    background: var(--color-room);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-room);
+  }
+
+  .tabs {
+    display: flex;
+    gap: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-inline: -1rem;
+    padding-inline: 1rem;
+  }
+  .tab {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 2.75rem;
+    padding: 0.25rem 0.75rem;
+    border-bottom: 3px solid transparent;
+    color: var(--color-soft);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .tab:hover {
+    color: var(--color-ink);
+  }
+  .tab[aria-current="page"] {
+    color: var(--color-ink);
+    border-bottom-color: var(--color-ink);
+  }
+
+  dialog.sheet {
+    margin: auto;
+    width: min(30rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-room);
+    background: var(--color-room);
+    color: var(--color-ink);
+    padding: 1.5rem;
+  }
+  dialog.sheet::backdrop {
+    background: rgb(9 15 24 / 0.6);
+  }
+
+  progress.bar {
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 0.625rem;
+    border: 1px solid var(--color-edge);
+    border-radius: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+  progress.bar::-webkit-progress-bar {
+    background: transparent;
+  }
+  progress.bar::-webkit-progress-value {
+    background: var(--color-lamp);
+  }
+  progress.bar::-moz-progress-bar {
+    background: var(--color-lamp);
+  }
+}
+
+/* The one moving picture on the landing page: paid time runs, then the light goes out. */
+.span-line {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.busy-dot {
+  animation: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .span-line {
+    animation: run 1.6s cubic-bezier(0.3, 0, 0.2, 1) both;
+  }
+  .span-end {
+    animation: arrive 0.3s ease-out 1.4s both;
+  }
+  .busy-dot {
+    animation: breathe 1.4s ease-in-out infinite alternate;
+  }
+}
+@keyframes run {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes breathe {
+  from {
+    opacity: 0.35;
+  }
+}

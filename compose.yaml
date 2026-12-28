@@ -1,0 +1,59 @@
+# The whole product on one server: `docker compose up --build`. Settings come from .env.
+# Put a proxy that handles https (Caddy, Traefik, your host's own) in front of port 3000.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: rho
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: rho
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rho"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    build: { context: ., target: worker }
+    command: ["node", "apps/worker/dist/migrate.js"]
+    environment: &settings
+      DATABASE_URL: postgres://rho:${POSTGRES_PASSWORD}@db:5432/rho
+      MIGRATIONS_DIR: /app/migrations
+    env_file: .env
+    depends_on:
+      db: { condition: service_healthy }
+
+  web:
+    build: { context: ., target: web }
+    environment: *settings
+    env_file: .env
+    ports: ["3000:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., target: worker }
+    environment: *settings
+    env_file: .env
+    # Running jobs get time to finish.
+    stop_grace_period: 30s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      start_period: 60s
+      retries: 4
+    restart: unless-stopped
+
+volumes:
+  db:

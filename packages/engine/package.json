@@ -1,0 +1,27 @@
+{
+  "name": "@rho/engine",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rho/core": "*",
+    "@rho/db": "*",
+    "@rho/payments": "*",
+    "@rho/platforms": "*",
+    "drizzle-orm": "^0.45.4",
+    "pg-boss": "^12.43.0",
+    "pino": "^10.4.0",
+    "nodemailer": "*",
+    "grammy": "^1.48.0"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "*"
+  }
+}

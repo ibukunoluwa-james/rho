@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "import_rows_account_idx" ON "import_rows" USING btree ("community_id","external_user_id") WHERE "import_rows"."email" is null;

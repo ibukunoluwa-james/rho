@@ -1,0 +1,18 @@
+{
+  "name": "@rho/platforms",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rho/core": "*",
+    "@discordjs/rest": "^2.6.3",
+    "discord-api-types": "^0.38.65",
+    "grammy": "^1.48.0"
+  }
+}

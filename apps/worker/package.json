@@ -1,0 +1,29 @@
+{
+  "name": "@rho/worker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/worker.ts",
+    "./discord-gateway": "./src/discord-gateway.ts"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "node dist/main.js",
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rho/core": "*",
+    "@rho/db": "*",
+    "@rho/engine": "*",
+    "@rho/payments": "*",
+    "@rho/platforms": "*",
+    "discord.js": "^14.29.0",
+    "pg-boss": "^12.43.0",
+    "pino": "^10.4.0"
+  },
+  "devDependencies": {
+    "tsup": "^9.0.0"
+  }
+}
