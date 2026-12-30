@@ -1,13 +1,15 @@
 import {
   countByFilter,
-  listLeftByThemselves,
   listMembers,
+  listUnclaimed,
   MEMBER_FILTERS,
   type MemberFilter,
   type MemberListItem,
 } from "@rho/engine";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { Day, Empty, Status } from "@/components/ui.tsx";
+import { people } from "@/lib/checks.ts";
 import { first, pageNumber } from "@/lib/input.ts";
 import { getCtx } from "@/lib/runtime.ts";
 import { requireCommunity } from "@/lib/session.ts";
@@ -16,19 +18,27 @@ export const metadata = { title: "Members" };
 
 const LABELS: Record<MemberFilter, string> = {
   all: "All",
-  active: "Active",
+  active: "Inside",
   ending: "Ending soon",
   payment_failed: "Payment failed",
   not_in: "Paid but not in",
+  left: "Left, still paid",
   removed: "Removed",
-  attention: "Needs attention",
+  attention: "Has a problem",
+};
+const ORDER: Partial<Record<MemberFilter, string>> = {
+  ending: "Whose access ends first is on top.",
+  payment_failed: "Whose access ends first is on top.",
+  removed: "Last removed first.",
 };
 const PAGE_SIZE = 50;
 
 /** The same three facts under every name, on phones and on wide screens. */
+/** After a failed payment the date that counts is the one their access ends. */
+const renews = (m: MemberListItem) => m.autoRenew && m.status !== "payment_failed";
 function ending(m: MemberListItem) {
   if (m.status === "removed") return m.removedAt;
-  return m.autoRenew ? m.paidThrough : m.removeAt;
+  return renews(m) ? m.paidThrough : m.removeAt;
 }
 
 export default async function Members({
@@ -44,11 +54,13 @@ export default async function Members({
   const search = first(q.q).slice(0, 100);
   const page = pageNumber(q.page);
   const ctx = await getCtx();
-  const [{ items, total }, counts, left] = await Promise.all([
+  const [{ items, total }, counts, waiting, found] = await Promise.all([
     listMembers(ctx, creator.id, c.id, { filter, search, page, pageSize: PAGE_SIZE }),
     countByFilter(ctx, creator.id, c.id),
-    listLeftByThemselves(ctx, creator.id, c.id),
+    listUnclaimed(ctx, creator.id, c.id, { pageSize: 1 }),
+    search ? listUnclaimed(ctx, creator.id, c.id, { search, pageSize: 1 }) : null,
   ]);
+  const list = `/dashboard/c/${c.id}/import`;
   const base = `/dashboard/c/${c.id}/members`;
   const to = (change: { filter?: string; page?: number }) => {
     const p = new URLSearchParams();
@@ -59,6 +71,8 @@ export default async function Members({
     return p.size > 0 ? `${base}?${p}` : base;
   };
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // An old address, or people who are gone by now. The last page is better than "no members".
+  if (page > pages) redirect(to({ page: pages }));
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -100,20 +114,34 @@ export default async function Members({
             key={f}
             href={to({ filter: f })}
             aria-current={f === filter ? "true" : undefined}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line bg-room px-3 font-medium hover:border-ink aria-[current=true]:border-ink aria-[current=true]:bg-ink aria-[current=true]:text-wall"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line bg-room px-3 font-medium hover:border-ink aria-[current=true]:border-ink aria-[current=true]:bg-ink aria-[current=true]:text-wall data-[none=true]:not-aria-[current=true]:border-dashed data-[none=true]:not-aria-[current=true]:bg-transparent data-[none=true]:not-aria-[current=true]:font-normal data-[none=true]:not-aria-[current=true]:text-soft"
+            data-none={counts[f] === 0}
             data-testid={`filter-${f}`}
           >
             {LABELS[f]} <span className="tabular-nums opacity-80">{counts[f]}</span>
           </Link>
         ))}
       </nav>
+      {(found ?? waiting).total > 0 && (
+        <p className="mt-4" data-testid="unclaimed-note">
+          {found
+            ? `${people(found.total)} on your uploaded list ${found.total === 1 ? "matches" : "match"}, and did not claim their place yet. `
+            : `${people(waiting.total)} on your uploaded list did not claim their place yet. `}
+          <Link
+            className="link"
+            href={found ? `${list}?q=${encodeURIComponent(search)}#unclaimed` : `${list}#unclaimed`}
+          >
+            See them
+          </Link>
+        </p>
+      )}
 
       <div className="mt-6">
         {items.length === 0 ? (
           <Empty
             title={
               search
-                ? `Nobody matches “${search}”`
+                ? `No member matches “${search}”`
                 : filter === "all"
                   ? "No members yet"
                   : "Nobody here right now"
@@ -123,75 +151,86 @@ export default async function Members({
               <Link className="link" href={base}>
                 Show everybody
               </Link>
-            ) : filter === "all" ? (
+            ) : filter !== "all" ? null : c.status === "setup" ? (
+              <>
+                You get your join link when the community is open.{" "}
+                <Link className="link" href={`/dashboard/c/${c.id}/setup`}>
+                  Finish the setup
+                </Link>
+              </>
+            ) : (
               "Share your join link. Everybody who pays shows up here."
-            ) : null}
+            )}
           </Empty>
         ) : (
-          <div className="room overflow-hidden">
-            <table className="w-full text-left" data-testid="member-table">
-              <thead className="hidden border-b border-line text-[0.9375rem] text-soft md:table-header-group">
-                <tr>
-                  <th scope="col" className="px-4 py-3 font-semibold">
-                    Member
-                  </th>
-                  <th scope="col" className="px-4 py-3 font-semibold">
-                    Status
-                  </th>
-                  <th scope="col" className="px-4 py-3 font-semibold">
-                    Plan
-                  </th>
-                  <th scope="col" className="px-4 py-3 font-semibold">
-                    {filter === "removed" ? "Removed (UTC)" : "Renews or ends (UTC)"}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {items.map((m) => (
-                  <tr
-                    key={m.id}
-                    className="relative grid gap-1 px-4 py-3 hover:bg-glow md:table-row md:p-0"
-                    data-testid="member-row"
-                  >
-                    <td className="md:px-4 md:py-3">
-                      <Link
-                        href={`${base}/${m.id}`}
-                        className="break-words font-semibold after:absolute after:inset-0"
-                        data-testid="member-link"
-                      >
-                        {m.name ?? m.username ?? m.externalUserId}
-                      </Link>
-                      <span className="block break-words text-[0.9375rem] text-soft">
-                        {m.email ?? (m.username ? `@${m.username}` : m.externalUserId)}
-                      </span>
-                    </td>
-                    <td className="md:px-4 md:py-3">
-                      <Status value={m.status} left={left.has(m.id)} />
-                      {m.accessError && (
-                        <span className="block max-w-sm text-[0.9375rem] text-stop">{m.accessError}</span>
-                      )}
-                    </td>
-                    <td className="text-soft md:px-4 md:py-3 md:text-ink">{m.planName ?? "No plan"}</td>
-                    <td className="md:px-4 md:py-3">
-                      <span className="text-soft md:hidden">
-                        {m.status === "removed"
-                          ? "Removed "
-                          : m.autoRenew
-                            ? "Renews "
-                            : ending(m)
-                              ? "Ends "
-                              : ""}
-                      </span>
-                      {ending(m) ? <Day at={ending(m)} /> : "No end date"}
-                      {m.status !== "removed" && m.autoRenew && (
-                        <span className="hidden text-soft md:inline">, renews</span>
-                      )}
-                    </td>
+          <>
+            <p className="mb-2 text-[0.9375rem] text-soft">{ORDER[filter] ?? "Newest first."}</p>
+            <div className="room overflow-hidden">
+              <table className="w-full text-left" data-testid="member-table">
+                <thead className="hidden border-b border-line text-[0.9375rem] text-soft md:table-header-group">
+                  <tr>
+                    <th scope="col" className="px-4 py-3 font-semibold">
+                      Member
+                    </th>
+                    <th scope="col" className="px-4 py-3 font-semibold">
+                      Status
+                    </th>
+                    <th scope="col" className="px-4 py-3 font-semibold">
+                      Plan
+                    </th>
+                    <th scope="col" className="px-4 py-3 font-semibold">
+                      {filter === "removed" ? "Removed (UTC)" : "Renews or ends (UTC)"}
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {items.map((m) => (
+                    <tr
+                      key={m.id}
+                      className="relative grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 px-4 py-2.5 hover:bg-glow md:table-row md:p-0"
+                      data-testid="member-row"
+                    >
+                      <td className="md:px-4 md:py-3">
+                        <Link
+                          href={`${base}/${m.id}`}
+                          className="break-words font-semibold after:absolute after:inset-0"
+                          data-testid="member-link"
+                        >
+                          {m.name ?? m.username ?? m.externalUserId}
+                        </Link>
+                        <span className="block break-words text-[0.9375rem] text-soft">
+                          {m.email ?? (m.username ? `@${m.username}` : m.externalUserId)}
+                        </span>
+                      </td>
+                      <td className="md:px-4 md:py-3">
+                        <Status value={m.status} />
+                        {m.accessError && (
+                          <span className="block max-w-sm text-[0.9375rem] text-stop">{m.accessError}</span>
+                        )}
+                      </td>
+                      <td className="hidden md:table-cell md:px-4 md:py-3">{m.planName ?? "No plan"}</td>
+                      <td className="col-span-2 text-[0.9375rem] md:px-4 md:py-3 md:text-base">
+                        <span className="text-soft md:hidden">{m.planName ?? "No plan"}, </span>
+                        <span className="text-soft md:hidden">
+                          {m.status === "removed"
+                            ? "removed "
+                            : renews(m)
+                              ? "renews "
+                              : ending(m)
+                                ? "ends "
+                                : ""}
+                        </span>
+                        {ending(m) ? <Day at={ending(m)} /> : "No end date"}
+                        {m.status !== "removed" && renews(m) && (
+                          <span className="hidden text-soft md:inline">, renews</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 

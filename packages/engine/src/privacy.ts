@@ -1,8 +1,9 @@
 import type { DbOrTx } from "@rho/db";
 import { schema as s } from "@rho/db";
 import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
-import { type Ctx, inTx } from "./context.ts";
-import { audit } from "./store.ts";
+import { type Ctx, errorText, inTx } from "./context.ts";
+import { requestBillingEnd } from "./ledger.ts";
+import { audit, recalculate } from "./store.ts";
 
 /** Everything we hold about one person, in a form they can read and keep. */
 export async function exportMemberData(ctx: Ctx, memberId: string): Promise<Record<string, unknown>> {
@@ -64,6 +65,58 @@ export async function exportMemberData(ctx: Ctx, memberId: string): Promise<Reco
     payments,
     history,
   };
+}
+
+/**
+ * Ends every running membership now, then erases. Taking somebody out needs their account, so the
+ * erasing itself may follow a little later. `erased` says whether it is done already.
+ */
+export async function leaveAndErase(ctx: Ctx, memberId: string): Promise<{ erased: boolean }> {
+  await inTx(ctx, async (tx, after) => {
+    const now = ctx.now();
+    await tx.update(s.members).set({ eraseRequestedAt: now }).where(eq(s.members.id, memberId));
+    const rows = await tx
+      .select({ m: s.memberships, account: s.identities.externalUserId })
+      .from(s.memberships)
+      .innerJoin(s.identities, eq(s.identities.id, s.memberships.identityId))
+      .where(eq(s.memberships.memberId, memberId))
+      .for("update", { of: s.memberships });
+    for (const { m, account } of rows) {
+      if (m.desired !== "in") continue;
+      await tx
+        .update(s.memberships)
+        .set({ revokedAt: now, needsDecision: false, holdUntil: null })
+        .where(eq(s.memberships.id, m.id));
+      await tx
+        .delete(s.exemptions)
+        .where(and(eq(s.exemptions.communityId, m.communityId), eq(s.exemptions.externalUserId, account)));
+      await audit(tx, now, {
+        communityId: m.communityId,
+        membershipId: m.id,
+        actor: "member",
+        action: "left_for_good",
+      });
+      const updated = await recalculate(ctx, tx, after, m.id);
+      if (updated) await requestBillingEnd(ctx, tx, after, updated);
+    }
+  });
+  return { erased: (await eraseMember(ctx, memberId)).ok };
+}
+
+/** Erases the people who asked for it, as soon as they are out and nothing is charged any more. */
+export async function sweepErasures(ctx: Ctx): Promise<void> {
+  const waiting = await ctx.db
+    .select({ id: s.members.id })
+    .from(s.members)
+    .where(and(isNotNull(s.members.eraseRequestedAt), isNull(s.members.erasedAt)))
+    .limit(200);
+  for (const { id } of waiting) {
+    try {
+      await eraseMember(ctx, id);
+    } catch (err) {
+      ctx.log.warn({ memberId: id, err: errorText(err) }, "Could not erase a member yet, will try again");
+    }
+  }
 }
 
 /**

@@ -65,6 +65,8 @@ type Payment = Extract<DomainEvent, { type: "payment.succeeded" }>;
 type OnAccount = { stripeAccount: string };
 
 const LIVE = new Set<string>(["active", "trialing", "past_due"]);
+/** Stripe refuses a free period that ends more than two years from now. */
+const LONGEST_FREE_DAYS = 730;
 const FINISHED = new Set<string>(["canceled", "incomplete_expired"]);
 
 export class StripeProvider implements PaymentProvider {
@@ -373,6 +375,8 @@ export class StripeProvider implements PaymentProvider {
     const period = periods[0];
     if (!period) return null;
     const worth = Math.max(invoice.subtotal ?? 0, invoice.total ?? 0);
+    // The note Stripe may write when we move a charge. Nothing was sold, and our own ledger has the days.
+    if (invoice.billing_reason === "subscription_update" && worth === 0) return null;
     return {
       type: "payment.succeeded",
       provider: "stripe",
@@ -655,6 +659,30 @@ export class StripeProvider implements PaymentProvider {
           "subscription_not_renewing",
           "Stripe has stopped this subscription. Join again to start a new one.",
         );
+    }
+  }
+
+  /**
+   * Stripe has no "charge later" field. A free period until the new date, without a proration, is the
+   * documented way: the billing day moves there and nothing is charged before it.
+   */
+  async moveNextCharge(ref: MembershipBillingRef, date: Date): Promise<void> {
+    const on = onAccount(ref.account);
+    const at = Math.floor(date.getTime() / 1000);
+    if (at - this.#now().getTime() / 1000 > LONGEST_FREE_DAYS * 86_400)
+      throw new PermanentError(
+        "date_too_far",
+        "Stripe can move a payment by two years at most. Please add fewer days.",
+      );
+    const live = (await this.#targets(ref, on)).filter(willRenew);
+    if (live.length === 0)
+      throw new PermanentError("subscription_ended", "This subscription does not renew any more at Stripe.");
+    for (const sub of live) {
+      const due = Math.max(sub.trial_end ?? 0, ...sub.items.data.map((i) => i.current_period_end));
+      if (due >= at) continue;
+      await guard(() =>
+        this.#stripe.subscriptions.update(sub.id, { trial_end: at, proration_behavior: "none" }, on),
+      );
     }
   }
 

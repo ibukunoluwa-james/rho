@@ -1,9 +1,10 @@
 import { DAY, describePeriod, PermanentError, type Platform } from "@rho/core";
 import { type DbOrTx, schema as s } from "@rho/db";
 import { and, asc, eq } from "drizzle-orm";
-import { type Ctx, errorText } from "./context.ts";
+import { type Ctx, canCheckPhones, errorText, inTx } from "./context.ts";
 import { claimKnownPlaces } from "./imports.ts";
 import { formatDate } from "./messages.ts";
+import { notifyCreator } from "./notify.ts";
 import { creatorMayAddMembers } from "./platform-billing.ts";
 import { endBilling } from "./renewals.ts";
 import {
@@ -140,7 +141,8 @@ export interface OpenState {
 export async function getOpenState(ctx: Ctx, c: CommunityRow, db: DbOrTx = ctx.db): Promise<OpenState> {
   const closed = (message: string): OpenState => ({ open: false, message, plans: [] });
   if (c.status !== "active") return closed("This community is not open yet.");
-  if (!c.externalId || !c.paymentAccountId) return closed("This community is not ready to take members yet.");
+  if (!c.externalId || !c.paymentAccountId || (c.platform === "whatsapp" && !canCheckPhones(ctx)))
+    return closed("This community is not ready to take members yet.");
   const [creator] = await db.select().from(s.creators).where(eq(s.creators.id, c.creatorId));
   if (!creator || !creatorMayAddMembers(ctx, creator))
     return closed("This community is not taking new members right now.");
@@ -220,7 +222,7 @@ export async function startCheckout(
   if (Object.keys(details).length > 0)
     await ctx.db
       .update(s.members)
-      .set({ ...details, erasedAt: null })
+      .set({ ...details, erasedAt: null, eraseRequestedAt: null })
       .where(eq(s.members.id, row.member.id));
   const now = ctx.now();
   let m = await ensureMembership(ctx.db, c.id, row.identity);
@@ -301,7 +303,23 @@ export async function startCheckout(
     return { ok: true, url: result.url, membershipId: m.id };
   } catch (err) {
     ctx.log.error({ membershipId: m.id, err: errorText(err) }, "Could not start a checkout");
-    if (err instanceof PermanentError) return no("closed", err.userMessage);
+    if (err instanceof PermanentError) {
+      // About what the buyer typed, so only they can put it right.
+      if (/email/.test(err.code)) return no("closed", err.userMessage);
+      // About the price or the payment account. The reason means nothing to a buyer.
+      await inTx(ctx, (tx, after) =>
+        notifyCreator(ctx, tx, after, {
+          communityId: c.id,
+          kind: "plan_refused",
+          key: `${plan.id}:${err.code}:${now.toISOString().slice(0, 10)}`,
+          data: { plan: plan.name, reason: err.userMessage },
+        }),
+      );
+      return no(
+        "closed",
+        "This plan cannot be bought right now. Nothing was charged. We have told the organiser.",
+      );
+    }
     return no("try_later", "The payment page is not answering. Please try again in a minute.");
   }
 }

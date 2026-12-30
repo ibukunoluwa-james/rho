@@ -224,6 +224,13 @@ async function applyPayment(
   });
   await applyWaitingAdjustments(ctx, tx, after, account, e.providerPaymentId);
   const saved = await recalculate(ctx, tx, after, m.id);
+  // New members hear "you are in". Telegram's bot answers every payment itself.
+  if (isPurchase && m.desired === "in" && m.actual === "in" && e.provider !== "stars")
+    await notifyMember(ctx, tx, after, {
+      membershipId: m.id,
+      kind: "paid_again",
+      key: `${account.id}:${e.providerPaymentId}`,
+    });
   if (saved?.desired === "out" && (saved.desiredReason === "banned" || saved.desiredReason === "disputed")) {
     // They were blocked while the payment page was open. They do not get in, so nothing may renew.
     await requestBillingEnd(ctx, tx, after, saved);

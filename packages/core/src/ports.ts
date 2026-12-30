@@ -167,6 +167,11 @@ export interface PaymentProvider {
   /** Tries to collect a renewal now. */
   collectRenewal(req: RenewalRequest): Promise<RenewalResult>;
   setAutoRenew(ref: MembershipBillingRef, autoRenew: boolean): Promise<void>;
+  /**
+   * Makes sure the next automatic charge does not come before `date`, without charging for the days
+   * in between. Missing where the provider fixes the day of the charge (Telegram Stars).
+   */
+  moveNextCharge?(ref: MembershipBillingRef, date: Date): Promise<void>;
   /** Stops all future charges and voids unpaid invoices. Succeeds if already stopped. */
   endSubscription(ref: MembershipBillingRef): Promise<void>;
   refund(ref: MembershipBillingRef, providerPaymentId: string): Promise<void>;

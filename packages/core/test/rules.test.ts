@@ -40,6 +40,21 @@ describe("money", () => {
     expect(parseMoney("12.5", "USD")).toBe(1250);
     expect(parseMoney("1,200", "NGN")).toBe(120000);
     expect(parseMoney("0.29", "USD")).toBe(29);
+    // Written the way most of Europe, Latin America and Africa write it.
+    expect(parseMoney("12,50", "EUR")).toBe(1250);
+    expect(parseMoney("12,5", "EUR")).toBe(1250);
+    expect(parseMoney("0,99", "EUR")).toBe(99);
+    expect(parseMoney("1.200,50", "EUR")).toBe(120050);
+    expect(parseMoney("1,200.50", "USD")).toBe(120050);
+    expect(parseMoney("1 200", "EUR")).toBe(120000);
+    expect(parseMoney("1.200.000", "IDR")).toBe(120000000);
+    expect(parseMoney("1,200", "JPY")).toBe(1200);
+    // These could mean two amounts, or none.
+    expect(parseMoney("1.200", "EUR")).toBeNull();
+    expect(parseMoney("1,200", "KWD")).toBeNull();
+    expect(parseMoney("12 50", "EUR")).toBeNull();
+    expect(parseMoney("12,50,00", "EUR")).toBeNull();
+    expect(parseMoney("0,990", "EUR")).toBeNull();
     expect(parseMoney("12.555", "USD")).toBeNull();
     expect(parseMoney("5.5", "XTR")).toBeNull();
     expect(parseMoney("-5", "USD")).toBeNull();

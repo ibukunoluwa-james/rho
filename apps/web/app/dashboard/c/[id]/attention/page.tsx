@@ -1,11 +1,14 @@
-import { listLeftByThemselves, listMembers, type MemberListItem } from "@rho/engine";
+import { listGapRuns, listMembers, type MemberListItem } from "@rho/engine";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { extendMemberAction, removeMemberAction, retryMemberAction } from "@/app/dashboard/actions.ts";
 import { Confirm } from "@/components/confirm.tsx";
+import { CopyLink } from "@/components/copy.tsx";
 import { ActionForm, Submit } from "@/components/form.tsx";
 import { Day, Empty, PageTitle, Section } from "@/components/ui.tsx";
+import { newStrangers, people } from "@/lib/checks.ts";
 import { PLACE_NAME } from "@/lib/history.ts";
+import { joinLink } from "@/lib/links.ts";
 import { getCtx } from "@/lib/runtime.ts";
 import { requireCommunity } from "@/lib/session.ts";
 
@@ -16,10 +19,13 @@ const nameOf = (m: MemberListItem) => m.name ?? m.username ?? m.externalUserId;
 export default async function Attention({ params }: { params: Promise<{ id: string }> }) {
   const { creator, community: c } = await requireCommunity((await params).id, "/attention");
   const ctx = await getCtx();
-  const [{ items, total }, left] = await Promise.all([
+  const [{ items, total }, left, runs, link] = await Promise.all([
     listMembers(ctx, creator.id, c.id, { filter: "attention", pageSize: 200 }),
-    listLeftByThemselves(ctx, creator.id, c.id),
+    listMembers(ctx, creator.id, c.id, { filter: "left", pageSize: 50 }),
+    c.platform === "whatsapp" ? [] : listGapRuns(ctx, creator.id, c.id),
+    joinLink(ctx, c),
   ]);
+  const strangers = newStrangers(runs);
   const decide = items.filter((m) => m.needsDecision);
   const rest = items.filter((m) => !m.needsDecision);
   const stillInside = rest.filter((m) => m.status === "removing" || m.status === "blocked");
@@ -60,10 +66,28 @@ export default async function Attention({ params }: { params: Promise<{ id: stri
   return (
     <>
       <PageTitle>Needs attention</PageTitle>
-      {items.length === 0 && (
+      {items.length + strangers.length === 0 && (
         <Empty title="Nothing needs you right now">
           When somebody cannot be let in or removed, you find them here with the reason and what to do.
         </Empty>
+      )}
+
+      {strangers.length > 0 && (
+        <Section
+          title={`${people(strangers.length)} inside without paying`}
+          lead="The last member check found them. Nobody is removed until you have looked."
+        >
+          <p className="break-words font-semibold" data-testid="attention-strangers">
+            {strangers
+              .slice(0, 5)
+              .map((p) => p.displayName ?? p.externalUserId)
+              .join(", ")}
+            {strangers.length > 5 && ` and ${strangers.length - 5} more`}
+          </p>
+          <Link className="btn btn-main mt-4" href={`/dashboard/c/${c.id}/checks`}>
+            Choose who stays
+          </Link>
+        </Section>
       )}
 
       {decide.length > 0 && (
@@ -128,19 +152,12 @@ export default async function Attention({ params }: { params: Promise<{ id: stri
                   {retry(m)}
                   {open(m, "Refund")}
                 </>,
-                left.has(m.id) ? (
-                  <span data-testid="left-by-themselves">
-                    <span className="font-semibold">Left by themselves.</span> We do not pull them back in.
-                    They can come back with one tap until <Day at={m.paidThrough} /> (UTC).
-                  </span>
-                ) : (
-                  (m.accessError ??
-                    (c.platform === "whatsapp"
-                      ? "Waiting for you to let them in. See the To do page."
-                      : c.platform === "telegram"
-                        ? "Has not tapped the join button yet."
-                        : "We are letting them in."))
-                ),
+                m.accessError ??
+                  (c.platform === "whatsapp"
+                    ? "Waiting for you to let them in. See the To do page."
+                    : c.platform === "telegram"
+                      ? "Has not tapped the join button yet."
+                      : "We are letting them in."),
               ),
             )}
           </ul>
@@ -167,6 +184,43 @@ export default async function Attention({ params }: { params: Promise<{ id: stri
         <p className="mt-6 text-soft">
           Showing {items.length} of {total}. The rest appear when these are handled.
         </p>
+      )}
+
+      {left.total > 0 && (
+        <Section
+          title="Left, still paid"
+          lead={`They went away on their own, so we do not pull them back in. There is nothing you must do. If you ask them, this link lets them back into the ${place} while their paid time lasts.`}
+        >
+          {link && (
+            <div className="mb-4">
+              <CopyLink value={link} label="Copy the link to come back" testId="copy-return-link" />
+            </div>
+          )}
+          <ul className="room divide-y divide-line" data-testid="attention-left">
+            {left.items.map((m) =>
+              row(
+                m,
+                open(m, "Refund"),
+                m.paidThrough ? (
+                  <>
+                    Paid until <Day at={m.paidThrough} /> (UTC).{" "}
+                    {m.autoRenew ? "Their plan still renews on its own." : "It does not renew."}
+                  </>
+                ) : (
+                  "Has a place without an end date."
+                ),
+              ),
+            )}
+          </ul>
+          {left.total > left.items.length && (
+            <Link
+              className="link mt-4 inline-flex min-h-11 items-center"
+              href={`/dashboard/c/${c.id}/members?filter=left`}
+            >
+              See all {left.total}
+            </Link>
+          )}
+        </Section>
       )}
     </>
   );

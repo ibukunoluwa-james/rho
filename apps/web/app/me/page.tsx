@@ -2,9 +2,10 @@ import { listOwnMemberships, type OwnMembership } from "@rho/engine";
 import Link from "next/link";
 import { eraseMeAction } from "@/app/join/actions.ts";
 import { Confirm } from "@/components/confirm.tsx";
+import { LocalTime } from "@/components/local-time.tsx";
 import { SignedInAs } from "@/components/member/sign-in.tsx";
 import { Shell } from "@/components/shell.tsx";
-import { Empty, Light, Notice, PageTitle, Section, When } from "@/components/ui.tsx";
+import { Empty, Light, Notice, PageTitle, Section } from "@/components/ui.tsx";
 import { PLATFORM_NAME } from "@/lib/history.ts";
 import { first } from "@/lib/input.ts";
 import { type MemberState, memberState } from "@/lib/member-state.ts";
@@ -49,6 +50,15 @@ export default async function Me({
             </Notice>
           </div>
         )}
+        {first(q.deleted) === "soon" && (
+          <div className="mb-6">
+            <Notice testId="deleted-note" title="You left, and your data goes next">
+              Your payments are stopped. We delete your name, email address, country and sign-ins as soon as
+              you are out of every community. That is usually a matter of minutes. A WhatsApp group can take
+              longer, because the organiser removes you by hand.
+            </Notice>
+          </div>
+        )}
         {note && (
           <div className="mb-6">
             <Notice>{note}</Notice>
@@ -70,6 +80,7 @@ export default async function Me({
     );
 
   const memberships = await listOwnMemberships(ctx, session.member.id);
+  const running = memberships.filter((o) => o.membership.desired === "in").map((o) => o.community.name);
   return (
     <Shell narrow>
       <PageTitle>My memberships</PageTitle>
@@ -96,20 +107,23 @@ export default async function Me({
           </a>
           <Confirm
             trigger="Delete my data"
-            title="Delete your data?"
-            confirm="Delete my data"
+            title={running.length > 0 ? "Leave, and delete your data?" : "Delete your data?"}
+            confirm={running.length > 0 ? "Leave and delete" : "Delete my data"}
             action={eraseMeAction}
-            values={{}}
+            values={{ leave: String(running.length > 0) }}
             testId="delete-data"
           >
             <p>
               We delete your name, email address, country and sign-ins, and sign you out. This cannot be
               undone.
             </p>
-            <p>
-              Organisers keep the payment records that tax law asks for. While a membership is running, you
-              have to end it first.
-            </p>
+            {running.length > 0 && (
+              <p>
+                You also leave <strong>{new Intl.ListFormat("en").format(running)}</strong> now. You are not
+                charged again, and you get no money back for the time that is left.
+              </p>
+            )}
+            <p>Organisers keep the payment records that tax law asks for.</p>
           </Confirm>
         </div>
       </Section>
@@ -143,11 +157,11 @@ function Row({ own: { membership: m, community: c, plan } }: { own: OwnMembershi
         <p className="mt-1">
           {m.autoRenew && !m.lastRenewalError && m.paidThrough ? (
             <>
-              Renews <When at={m.paidThrough} />
+              Renews <LocalTime at={m.paidThrough} />
             </>
           ) : (
             <>
-              Ends <When at={until} />
+              Ends <LocalTime at={until} />
             </>
           )}
         </p>

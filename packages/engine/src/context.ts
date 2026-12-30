@@ -76,6 +76,14 @@ export async function inTx<T>(ctx: Ctx, work: (tx: DbOrTx, after: AfterCommit) =
   return result;
 }
 
+/**
+ * Whether members can prove their number at all. Without a WhatsApp Business number nobody can join,
+ * so such a community cannot be made or opened.
+ */
+export function canCheckPhones(ctx: Ctx): boolean {
+  return Boolean(ctx.config.WHATSAPP_BUSINESS_NUMBER && ctx.whatsappCloud);
+}
+
 export function errorText(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).slice(0, 500);
 }

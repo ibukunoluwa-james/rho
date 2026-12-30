@@ -4,12 +4,15 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { setRenewalAction, tryAgainAction } from "@/app/join/actions.ts";
+import { MemberHead } from "@/components/building.tsx";
 import { Confirm } from "@/components/confirm.tsx";
+import { Contact } from "@/components/contact.tsx";
 import { ActionForm, Submit } from "@/components/form.tsx";
 import { LiveStatus } from "@/components/live.tsx";
+import { LocalTime } from "@/components/local-time.tsx";
 import { MemberSignIn, SignedInAs } from "@/components/member/sign-in.tsx";
 import { Shell } from "@/components/shell.tsx";
-import { Light, Notice, PaidTimeLine, When } from "@/components/ui.tsx";
+import { Light, Notice, PaidTimeLine } from "@/components/ui.tsx";
 import { first } from "@/lib/input.ts";
 import { discordServerUrl } from "@/lib/links.ts";
 import { fixFor, isMoving, type MemberState } from "@/lib/member-state.ts";
@@ -59,24 +62,48 @@ export default async function MembershipStatus({ params, searchParams }: Props) 
   if (view.state === "none") redirect(joinPage);
   const note = await readNote(first(q.note));
   const m = view.own?.membership;
+  const moving = isMoving(view.state) || (view.again === "waiting" && !view.isSlow);
   return (
-    <Shell narrow>
+    <Shell
+      narrow
+      hero={
+        <MemberHead state={LIGHT[view.state]}>
+          <h1 className="break-words text-lg font-semibold text-soft">{c.name}</h1>
+          <div aria-live="polite">
+            <Panel ctx={ctx} c={c} view={view} signIn={signIn} joinPage={joinPage} />
+          </div>
+        </MemberHead>
+      }
+    >
       {/* Also looks now and then while nothing moves, so an open page does not go stale. */}
       <LiveStatus
-        key={String(isMoving(view.state))}
+        key={String(moving)}
         url={`/api/join/${c.slug}/status${justPaid ? "?paid=1" : ""}`}
         version={view.version}
-        fastMs={isMoving(view.state) ? 2_000 : 20_000}
+        fastMs={moving ? 2_000 : 20_000}
       />
-      <h1 className="mt-4 break-words text-xl font-bold">{c.name}</h1>
+      {view.again === "waiting" && (
+        <div className="mt-4">
+          <Notice title="We are confirming your payment" testId="paying-again">
+            You do not have to pay again.{" "}
+            {view.isSlow
+              ? "Some payments, like bank transfers, take a few days. Your new end date shows up here."
+              : "Your new end date shows up here in a moment."}
+          </Notice>
+        </div>
+      )}
+      {view.again === "arrived" && m?.paidThrough && (
+        <div className="mt-4">
+          <Notice tone="lit" title="Payment received" testId="paid-again">
+            {m.autoRenew ? "Your membership renews on" : "You are in until"} <LocalTime at={m.paidThrough} />.
+          </Notice>
+        </div>
+      )}
       {note && (
         <div className="mt-4">
           <Notice testId="status-note">{note}</Notice>
         </div>
       )}
-      <div aria-live="polite">
-        <Panel ctx={ctx} c={c} view={view} signIn={signIn} joinPage={joinPage} />
-      </div>
       {m && view.state !== "blocked" && view.state !== "checking" && (
         <Details ctx={ctx} c={c} view={view} joinPage={joinPage} />
       )}
@@ -89,12 +116,30 @@ export default async function MembershipStatus({ params, searchParams }: Props) 
           <Link className="link inline-flex min-h-11 items-center" href="/me" data-testid="all-memberships">
             All my memberships
           </Link>
-          {c.supportContact && <span>Questions? Contact the organiser: {c.supportContact}</span>}
+          {c.supportContact && (
+            <span>
+              Questions? Contact the organiser: <Contact value={c.supportContact} />
+            </span>
+          )}
         </p>
       </div>
     </Shell>
   );
 }
+
+/** What the member's own window shows. */
+const LIGHT: Record<Exclude<MemberState, "none">, "on" | "half" | "off" | "warn"> = {
+  checking: "half",
+  adding: "half",
+  tap_to_join: "half",
+  waiting_for_organiser: "half",
+  left: "off",
+  problem: "warn",
+  inside: "on",
+  ended: "off",
+  blocked: "off",
+  paused: "off",
+};
 
 const TITLES: Record<Exclude<MemberState, "none">, string> = {
   checking: "Confirming your payment…",
@@ -125,7 +170,6 @@ function Panel({
   const { state } = view;
   if (state === "none") return null;
   const m = view.own?.membership;
-  const isLit = state === "inside";
   const discord = c.platform === "discord" && c.externalId ? discordServerUrl(ctx, c.externalId) : null;
   const tryAgain = (label: string) => (
     <ActionForm action={tryAgainAction} values={{ slug: c.slug }}>
@@ -133,8 +177,24 @@ function Panel({
     </ActionForm>
   );
   const body: Record<Exclude<MemberState, "none">, ReactNode> = {
-    checking: (
-      <p>This usually takes a few seconds. You can leave this page open, or close it. We also email you.</p>
+    checking: view.isSlow ? (
+      <div data-testid="slow-payment">
+        <p>
+          Some ways of paying, like a bank transfer, take up to a few days. You do not have to pay again. We
+          email you when you are in.
+        </p>
+        <p className="mt-3">
+          Did you leave the payment page without paying?{" "}
+          <Link className="link" href={joinPage}>
+            Choose a plan again
+          </Link>
+        </p>
+      </div>
+    ) : (
+      <p>
+        A card payment takes a few seconds, a bank transfer up to a few days. You can close this page. We
+        email you when you are in.
+      </p>
     ),
     adding: (
       <p>
@@ -175,12 +235,13 @@ function Panel({
         <p>
           {m?.autoRenew && m.paidThrough ? (
             <>
-              Your membership still runs, and renews on <When at={m.paidThrough} />. Come back in, or turn off
-              renewal below.
+              Your membership still runs, and renews on <LocalTime at={m.paidThrough} />. Come back in, or
+              turn off renewal below.
             </>
           ) : m?.removeAt ? (
             <>
-              Your membership runs until <When at={m.removeAt} />. Until then you can come back at any time.
+              Your membership runs until <LocalTime at={m.removeAt} />. Until then you can come back at any
+              time.
             </>
           ) : (
             "Your place is still yours. You can come back at any time."
@@ -203,18 +264,12 @@ function Panel({
       </>
     ),
     inside: discord ? (
-      <a
-        className="btn btn-invert"
-        href={discord}
-        target="_blank"
-        rel="noreferrer"
-        data-testid="open-discord"
-      >
+      <a className="btn btn-main" href={discord} target="_blank" rel="noreferrer" data-testid="open-discord">
         Open Discord
       </a>
     ) : c.inviteLink ? (
       <a
-        className="btn btn-invert"
+        className="btn btn-main"
         href={c.inviteLink}
         target="_blank"
         rel="noreferrer"
@@ -227,11 +282,7 @@ function Panel({
     ),
     ended: (
       <>
-        <p>
-          {m?.desiredReason === "refunded" || m?.desiredReason === "disputed"
-            ? "Your payment was returned, so your access ended with it."
-            : "Your paid time is over. Buy again and you are back in within moments."}
-        </p>
+        <p data-testid="ended-because">{endedBecause(m?.desiredReason, c.supportContact !== null)}</p>
         <Link className="btn btn-main mt-4" href={joinPage} data-testid="buy-again">
           Buy again
         </Link>
@@ -248,12 +299,7 @@ function Panel({
     ),
   };
   return (
-    <section
-      className={`mt-3 rounded-room p-5 sm:p-7 ${isLit ? "bg-lamp text-lamp-ink" : state === "problem" ? "border border-stop bg-room" : "border border-line bg-room"}`}
-      data-testid="member-state"
-      data-state={state}
-      aria-labelledby="state-title"
-    >
+    <section className="mt-1" data-testid="member-state" data-state={state} aria-labelledby="state-title">
       <h2 id="state-title" className="text-title flex items-center gap-3 font-bold">
         {TITLES[state]}
         {(state === "checking" || state === "adding") && (
@@ -265,6 +311,23 @@ function Panel({
       <div className="mt-4">{body[state]}</div>
     </section>
   );
+}
+
+/** The true reason. Somebody who was removed must not read that their time ran out. */
+function endedBecause(reason: string | undefined, contact: boolean): string {
+  const ask = contact ? " You can ask them about it, or about a refund. Their contact is below." : "";
+  switch (reason) {
+    case "revoked":
+      return `The organiser ended your membership. You are not charged again.${ask}`;
+    case "refunded":
+      return "Your payment was returned, so your access ended with it.";
+    case "disputed":
+      return "Your bank is looking into a payment of yours, so your access is paused until that is settled.";
+    case "renewal_failed":
+      return "Your renewal was not paid, so your access ended. Buy again and you are back in within moments.";
+    default:
+      return "Your paid time is over. Buy again and you are back in within moments.";
+  }
 }
 
 function problemFix(
@@ -282,9 +345,13 @@ function problemFix(
       return (
         <>
           <p className="mb-3">
-            {c.supportContact
-              ? `If it does not work soon, contact the organiser: ${c.supportContact}`
-              : "The organiser has been told. If it does not work soon, please ask them."}
+            {c.supportContact ? (
+              <>
+                If it does not work soon, contact the organiser: <Contact value={c.supportContact} />
+              </>
+            ) : (
+              "The organiser has been told. If it does not work soon, please ask them."
+            )}
           </p>
           {tryAgain("Try again")}
         </>
@@ -308,14 +375,17 @@ function Details({
   const { membership: m, plan } = own;
   const now = ctx.now();
   const running = m.desired === "in";
+  const renews = m.autoRenew && !m.lastRenewalError && m.paidThrough !== null;
   const price =
     m.priceMinor && m.priceCurrency && m.planKind && m.periodUnit && m.periodCount
       ? `${formatMoney(m.priceMinor, m.priceCurrency)} ${planLabel({ kind: m.planKind, periodUnit: m.periodUnit, periodCount: m.periodCount })}`
       : null;
+  // A free place ends no payment by itself, so say it is free only when nothing is charged any more.
+  const free = m.desiredReason === "exempt" && !m.autoRenew;
   const values = { slug: c.slug };
   if (!running) return null;
   return (
-    <section className="mt-8 space-y-5" aria-labelledby="details-title">
+    <section className="mt-4 space-y-5" aria-labelledby="details-title">
       <h2 id="details-title" className="text-xl font-bold">
         Your membership
       </h2>
@@ -326,7 +396,7 @@ function Details({
             {m.removeAt && (
               <>
                 {" "}
-                Please fix it before <When at={m.removeAt} />, or your access ends then.
+                Your access ends <LocalTime at={m.removeAt} now={now} />, unless you fix it before.
               </>
             )}
           </p>
@@ -346,18 +416,28 @@ function Details({
           )}
         </Notice>
       )}
-      <PaidTimeLine from={m.accessGrantedAt ?? m.createdAt} until={m.removeAt} now={now} />
+      <PaidTimeLine
+        from={m.accessGrantedAt ?? m.createdAt}
+        until={renews ? m.paidThrough : m.removeAt}
+        now={now}
+        renews={renews}
+        local
+      />
       <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
         <Fact
           label="Plan"
-          value={[plan?.name, price].filter(Boolean).join(", ") || "A place from the organiser"}
+          value={
+            free
+              ? "Free place from the organiser"
+              : [plan?.name, price].filter(Boolean).join(", ") || "A place from the organiser"
+          }
         />
-        {m.autoRenew && !m.lastRenewalError && m.paidThrough ? (
-          <Fact label="Renews" value={<When at={m.paidThrough} />} testId="renews-at" />
+        {renews ? (
+          <Fact label="Renews" value={m.paidThrough && <LocalTime at={m.paidThrough} />} testId="renews-at" />
         ) : (
           <Fact
             label="Access ends"
-            value={m.removeAt ? <When at={m.removeAt} /> : "No end date"}
+            value={m.removeAt ? <LocalTime at={m.removeAt} /> : "No end date"}
             testId="ends-at"
           />
         )}
@@ -376,11 +456,13 @@ function Details({
             {m.removeAt && !m.lastRenewalError && m.paidThrough && (
               <>
                 {" "}
-                You stay inside until <When at={m.paidThrough} />, and then your access ends.
+                You stay inside until <LocalTime at={m.paidThrough} />, and then your access ends.
               </>
             )}
           </p>
         </Confirm>
+      ) : free ? (
+        <p data-testid="free-place">You are not charged.</p>
       ) : m.planKind === "renewing" && !m.billingEndRequestedAt && m.paidThrough && m.paidThrough > now ? (
         <ActionForm action={setRenewalAction} values={{ ...values, on: "true" }}>
           <p className="mb-3">
@@ -390,7 +472,7 @@ function Details({
             Turn renewal on again
           </Submit>
         </ActionForm>
-      ) : m.removeAt ? (
+      ) : m.removeAt && view.again !== "waiting" ? (
         <p>
           This does not renew. To stay longer,{" "}
           <Link className="link" href={joinPage} data-testid="buy-more">

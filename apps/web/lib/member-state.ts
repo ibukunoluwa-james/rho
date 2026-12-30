@@ -1,4 +1,5 @@
 import type { Platform } from "@rho/core";
+import { leftByThemselves } from "@rho/engine";
 
 export type MemberState =
   | "none"
@@ -25,6 +26,8 @@ export interface MembershipFacts {
   accessError: string | null;
   accessAttempts: number;
   joinedAt: Date | null;
+  removedAt: Date | null;
+  accessGrantedAt: Date | null;
 }
 
 export interface StateOptions {
@@ -46,7 +49,7 @@ export function memberState(m: MembershipFacts | null, o: StateOptions): MemberS
   if (m.accessError && (m.accessErrorCode || m.accessAttempts > 0)) return "problem";
   if (m.waitingFor === "creator") return "waiting_for_organiser";
   // Somebody who was inside and is waited for went away on their own. Nobody pulls them back.
-  if (m.waitingFor === "member") return m.joinedAt ? "left" : "tap_to_join";
+  if (m.waitingFor === "member") return leftByThemselves(m) ? "left" : "tap_to_join";
   return "adding";
 }
 

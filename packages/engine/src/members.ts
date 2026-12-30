@@ -1,5 +1,5 @@
 import { DAY, PermanentError } from "@rho/core";
-import { schema as s } from "@rho/db";
+import { type DbOrTx, schema as s } from "@rho/db";
 import {
   and,
   asc,
@@ -32,6 +32,7 @@ export const MEMBER_FILTERS = [
   "ending",
   "payment_failed",
   "not_in",
+  "left",
   "removed",
   "attention",
 ] as const;
@@ -54,7 +55,15 @@ export interface MemberListItem {
   removedAt: Date | null;
 }
 export type MemberStatusLabel =
-  "active" | "ending" | "payment_failed" | "not_in" | "removing" | "removed" | "blocked" | "never_paid";
+  | "active"
+  | "ending"
+  | "payment_failed"
+  | "not_in"
+  | "left"
+  | "removing"
+  | "removed"
+  | "blocked"
+  | "never_paid";
 
 /** Some problems only the member can fix. Their text speaks to the member, so creators get their own. */
 function errorForCreator(m: Pick<MembershipRow, "accessError" | "accessErrorCode">): string | null {
@@ -68,19 +77,43 @@ function errorForCreator(m: Pick<MembershipRow, "accessError" | "accessErrorCode
   }
 }
 
+/**
+ * Paid and was inside, but went away on their own. We wait for them and never pull them back in.
+ * Somebody who was removed and paid again was inside once too, but they went out before the access
+ * they have now, not after.
+ */
+export const leftByThemselves = (
+  m: Pick<MembershipRow, "desired" | "actual" | "waitingFor" | "joinedAt" | "removedAt" | "accessGrantedAt">,
+): boolean =>
+  m.desired === "in" &&
+  m.actual !== "in" &&
+  m.waitingFor === "member" &&
+  m.joinedAt !== null &&
+  !(m.removedAt && m.accessGrantedAt && m.removedAt < m.accessGrantedAt);
+
 const endingSoon = (now: Date) => new Date(now.getTime() + 7 * DAY);
 
 export function statusOf(
   m: Pick<
     MembershipRow,
-    "desired" | "actual" | "autoRenew" | "banned" | "lastRenewalError" | "desiredReason" | "removeAt"
+    | "desired"
+    | "actual"
+    | "autoRenew"
+    | "banned"
+    | "lastRenewalError"
+    | "desiredReason"
+    | "removeAt"
+    | "waitingFor"
+    | "joinedAt"
+    | "removedAt"
+    | "accessGrantedAt"
   >,
   now: Date,
 ): MemberStatusLabel {
   if (m.banned) return "blocked";
   if (m.desired === "out")
     return m.actual !== "out" ? "removing" : m.desiredReason === "never_paid" ? "never_paid" : "removed";
-  if (m.actual !== "in") return "not_in";
+  if (m.actual !== "in") return leftByThemselves(m) ? "left" : "not_in";
   if (m.lastRenewalError) return "payment_failed";
   if (!m.autoRenew && m.removeAt && m.removeAt <= endingSoon(now)) return "ending";
   return "active";
@@ -89,10 +122,13 @@ export function statusOf(
 function filterSql(ctx: Ctx, filter: MemberFilter): SQL | undefined {
   const m = s.memberships;
   const now = ctx.now();
+  const wentOutBefore = lt(m.removedAt, m.accessGrantedAt);
   const missing = and(
     eq(m.desired, "in"),
     ne(m.actual, "in"),
     lt(m.accessGrantedAt, new Date(now.getTime() - 10 * 60_000)),
+    // Not those who left by themselves. Every part is spelled out, because NULL is not "no" in SQL.
+    or(isNull(m.waitingFor), ne(m.waitingFor, "member"), isNull(m.joinedAt), wentOutBefore),
   );
   switch (filter) {
     case "all":
@@ -110,6 +146,14 @@ function filterSql(ctx: Ctx, filter: MemberFilter): SQL | undefined {
       return and(eq(m.desired, "in"), isNotNull(m.lastRenewalError));
     case "not_in":
       return missing;
+    case "left":
+      return and(
+        eq(m.desired, "in"),
+        ne(m.actual, "in"),
+        eq(m.waitingFor, "member"),
+        isNotNull(m.joinedAt),
+        or(isNull(m.removedAt), isNull(m.accessGrantedAt), gte(m.removedAt, m.accessGrantedAt)),
+      );
     case "removed":
       return and(eq(m.desired, "out"), eq(m.actual, "out"), ne(m.desiredReason, "never_paid"));
     case "attention":
@@ -267,6 +311,43 @@ async function ownMembership(ctx: Ctx, communityId: string, membershipId: string
 
 /* ------------------------------------------------------------ creator actions */
 
+/** Where extra days would start: after the time that is left, or now. */
+function endOfExtra(m: MembershipRow, days: number, now: Date): { start: Date; end: Date } {
+  const start = m.paidThrough && m.paidThrough > now && m.desired === "in" ? m.paidThrough : now;
+  return { start, end: new Date(start.getTime() + days * DAY) };
+}
+
+/**
+ * Somebody who renews is charged later by as many days. Otherwise the old charge date comes first,
+ * the new month covers the extra days, and the gift is worth nothing.
+ */
+async function moveCharge(ctx: Ctx, m: MembershipRow, to: Date): Promise<void> {
+  const running = m.desired === "in" && m.paidThrough !== null && m.paidThrough > ctx.now();
+  if (!m.autoRenew || m.planKind !== "renewing" || !running) return;
+  const ref = await billingRef(ctx, m);
+  const provider = ref ? ctx.payments[ref.account.provider] : undefined;
+  if (!ref || !provider || provider.selfManagedRenewals) return;
+  if (!provider.moveNextCharge)
+    throw new UserError(
+      "Telegram charges on a fixed day, so extra days would be lost. Give a free place instead.",
+      "fixed_charge_day",
+    );
+  await askProvider(() => provider.moveNextCharge?.(ref, to));
+}
+
+/** Before anything is saved, so a provider that is down leaves everything as it was. */
+async function askProvider(call: () => Promise<void> | undefined): Promise<void> {
+  try {
+    await call();
+  } catch (err) {
+    if (err instanceof PermanentError) throw new UserError(err.userMessage, err.code);
+    throw new UserError(
+      "The payment provider is not answering, so nothing was changed. Please try again in a minute.",
+      "provider_down",
+    );
+  }
+}
+
 /** Gives extra days, on top of the time that is left. */
 export async function extendMember(
   ctx: Ctx,
@@ -277,18 +358,19 @@ export async function extendMember(
   note?: string,
 ): Promise<void> {
   const c = await ownCommunity(ctx, creatorId, communityId);
-  await ownMembership(ctx, c.id, membershipId);
+  const before = await ownMembership(ctx, c.id, membershipId);
   if (!Number.isInteger(days) || days < 1 || days > 3650)
     throw new UserError("Please enter between 1 and 3650 days.");
+  if (before.banned) throw new UserError("Unblock this member first.");
+  await moveCharge(ctx, before, endOfExtra(before, days, ctx.now()).end);
   await inTx(ctx, async (tx, after) => {
     const m = await lockMembership(tx, membershipId);
     if (!m) return;
     if (m.banned) throw new UserError("Unblock this member first.");
     const now = ctx.now();
-    const start = m.paidThrough && m.paidThrough > now && m.desired === "in" ? m.paidThrough : now;
-    const end = new Date(start.getTime() + days * DAY);
+    const { start, end } = endOfExtra(m, days, now);
     await grant(ctx, tx, m, start, end, "grant", note);
-    // Where we charge the card ourselves, the next charge moves along. Stripe and Telegram keep their date.
+    // Where we charge the card ourselves, the next charge moves along here.
     const moves = m.autoRenew && m.planKind === "renewing" && (await chargedByUs(ctx, tx, m));
     await tx
       .update(s.memberships)
@@ -358,12 +440,21 @@ export async function setExemption(
     kind: "staff" | "bot" | "guest" | "gift";
     label?: string | null;
     endsAt?: Date | null;
+    /** Also stop the payments of a plan that renews, so a free place is really free. */
+    stopRenewal?: boolean;
   },
 ): Promise<void> {
   const c = await ownCommunity(ctx, creatorId, communityId);
   const externalUserId = input.externalUserId.trim();
   if (!/^\+?[0-9]{3,25}$/.test(externalUserId)) throw new UserError("Please enter the account's numeric ID.");
   const values = { kind: input.kind, label: input.label?.slice(0, 80) ?? null, endsAt: input.endsAt ?? null };
+  const theirs = await membershipsOf(ctx.db, c.id, externalUserId);
+  const paying = input.stopRenewal ? theirs.filter((m) => m.autoRenew) : [];
+  for (const m of paying) {
+    const ref = await billingRef(ctx, m);
+    const provider = ref ? ctx.payments[ref.account.provider] : undefined;
+    if (ref && provider) await askProvider(() => provider.setAutoRenew(ref, false));
+  }
   await inTx(ctx, async (tx, after) => {
     await tx
       .insert(s.exemptions)
@@ -372,10 +463,15 @@ export async function setExemption(
     await audit(tx, ctx.now(), {
       communityId: c.id,
       actor: "creator",
+      membershipId: theirs[0]?.id,
       action: "exempted",
       reason: input.kind,
       detail: { externalUserId },
     });
+    for (const { id } of paying) {
+      const m = await lockMembership(tx, id);
+      if (m?.autoRenew) await setAutoRenewFlag(ctx, tx, after, m, false, ctx.now(), "creator");
+    }
     await recalculateAccount(ctx, tx, after, c.id, externalUserId);
   });
 }
@@ -387,6 +483,7 @@ export async function removeExemption(
   externalUserId: string,
 ): Promise<void> {
   const c = await ownCommunity(ctx, creatorId, communityId);
+  const [theirs] = await membershipsOf(ctx.db, c.id, externalUserId);
   await inTx(ctx, async (tx, after) => {
     await tx
       .delete(s.exemptions)
@@ -394,6 +491,7 @@ export async function removeExemption(
     await audit(tx, ctx.now(), {
       communityId: c.id,
       actor: "creator",
+      membershipId: theirs?.id,
       action: "exemption_removed",
       detail: { externalUserId },
     });
@@ -417,12 +515,21 @@ async function recalculateAccount(
   communityId: string,
   externalUserId: string,
 ): Promise<void> {
-  const rows = await tx
-    .select({ id: s.memberships.id })
+  for (const m of await membershipsOf(tx, communityId, externalUserId))
+    await recalculate(ctx, tx, after, m.id);
+}
+
+async function membershipsOf(
+  db: DbOrTx,
+  communityId: string,
+  externalUserId: string,
+): Promise<MembershipRow[]> {
+  const rows = await db
+    .select({ m: s.memberships })
     .from(s.memberships)
     .innerJoin(s.identities, eq(s.identities.id, s.memberships.identityId))
     .where(and(eq(s.memberships.communityId, communityId), eq(s.identities.externalUserId, externalUserId)));
-  for (const r of rows) await recalculate(ctx, tx, after, r.id);
+  return rows.map((r) => r.m);
 }
 
 /** Ends the membership now and stops billing. With `block`, the account cannot buy again. */
@@ -650,6 +757,8 @@ export async function memberSetAutoRenew(
   if (!ref || !provider) return { ok: false, message: "The payment account is no longer connected." };
   try {
     await provider.setAutoRenew(ref, autoRenew);
+    // Days that were given while renewal was off count too.
+    if (autoRenew && m.paidThrough) await provider.moveNextCharge?.(ref, m.paidThrough);
   } catch (err) {
     return {
       ok: false,
@@ -772,12 +881,13 @@ export async function* exportMembersCsv(
   }
 }
 
-/** Income per currency since a date, after refunds. */
+/** Income per currency since a date, and before another one if given, after refunds. */
 export async function income(
   ctx: Ctx,
   creatorId: string,
   communityId: string,
   since: Date,
+  before?: Date,
 ): Promise<{ currency: string; amountMinor: number }[]> {
   const c = await ownCommunity(ctx, creatorId, communityId);
   return ctx.db
@@ -792,6 +902,7 @@ export async function income(
       and(
         eq(s.payments.communityId, c.id),
         gte(s.payments.occurredAt, since),
+        before ? lt(s.payments.occurredAt, before) : undefined,
         gt(s.payments.amountMinor, 0),
         ne(s.payments.status, "dispute_lost"),
       ),

@@ -257,6 +257,7 @@ export function createApi(engine: StripeEngine, publicUrl: () => string): (req: 
     if ("cancel_at" in params && "cancel_at_period_end" in params)
       throw invalid("You may only specify one of these parameters: cancel_at, cancel_at_period_end.");
     return engine.updateSubscription(store, must(store.subscriptions, id, "subscription"), {
+      ...(str(params, "trial_end") ? { trialEnd: Number(params.trial_end) } : {}),
       ...("cancel_at_period_end" in params
         ? { cancelAtPeriodEnd: params.cancel_at_period_end === "true" }
         : {}),

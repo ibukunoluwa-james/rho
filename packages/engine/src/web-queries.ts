@@ -1,8 +1,8 @@
-import { HOUR, PermanentError, type Provider } from "@rho/core";
+import { DAY, PermanentError, type Provider } from "@rho/core";
 import { newSecret, schema as s } from "@rho/db";
 import { paystackAccountId } from "@rho/payments";
 import type { DiscordInvite } from "@rho/platforms";
-import { and, asc, count, desc, eq, ilike, isNotNull, isNull, like, ne, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, isNull, like, ne, or } from "drizzle-orm";
 import { ownCommunity, savePaymentAccount, UserError, usePaymentAccount } from "./communities.ts";
 import type { Ctx } from "./context.ts";
 import { issueToken } from "./creators.ts";
@@ -58,18 +58,27 @@ export async function findOwnMembership(
   return row ? toOwn(row) : null;
 }
 
-/** A payment page stays open for a day, so an older unpaid checkout is not about to be confirmed. */
-const CHECKOUT_LIFE = 25 * HOUR;
+/** Some payments, like bank transfers, are confirmed days after the member came back from paying. */
+const CONFIRMING_LIFE = 7 * DAY;
 
-/** True while the newest checkout still waits for its payment to be confirmed. */
-export async function isPaymentPending(ctx: Ctx, membershipId: string): Promise<boolean> {
+export async function newestCheckout(
+  ctx: Ctx,
+  membershipId: string,
+): Promise<{ completedAt: Date | null; createdAt: Date } | null> {
   const [last] = await ctx.db
     .select({ completedAt: s.checkouts.completedAt, createdAt: s.checkouts.createdAt })
     .from(s.checkouts)
     .where(eq(s.checkouts.membershipId, membershipId))
     .orderBy(desc(s.checkouts.createdAt))
     .limit(1);
-  return !!last && !last.completedAt && last.createdAt.getTime() > ctx.now().getTime() - CHECKOUT_LIFE;
+  return last ?? null;
+}
+
+/** Since when the newest checkout waits for its payment to be confirmed. Null when it does not. */
+export async function paymentPendingSince(ctx: Ctx, membershipId: string): Promise<Date | null> {
+  const last = await newestCheckout(ctx, membershipId);
+  if (!last || last.completedAt) return null;
+  return last.createdAt.getTime() > ctx.now().getTime() - CONFIRMING_LIFE ? last.createdAt : null;
 }
 
 export async function listOwnMemberships(ctx: Ctx, memberId: string): Promise<OwnMembership[]> {
@@ -114,29 +123,6 @@ export async function memberRetryAccess(ctx: Ctx, communityId: string, identityI
 }
 
 /* ----------------------------------------------------------- creator side */
-
-/** Members with paid time who were inside and went away on their own. Nobody pulls them back in. */
-export async function listLeftByThemselves(
-  ctx: Ctx,
-  creatorId: string,
-  communityId: string,
-): Promise<Set<string>> {
-  await ownCommunity(ctx, creatorId, communityId);
-  const m = s.memberships;
-  const rows = await ctx.db
-    .select({ id: m.id })
-    .from(m)
-    .where(
-      and(
-        eq(m.communityId, communityId),
-        eq(m.desired, "in"),
-        ne(m.actual, "in"),
-        eq(m.waitingFor, "member"),
-        isNotNull(m.joinedAt),
-      ),
-    );
-  return new Set(rows.map((r) => r.id));
-}
 
 export interface ActivityItem {
   id: number;
@@ -197,8 +183,8 @@ export async function requestGapCheck(ctx: Ctx, creatorId: string, communityId: 
   if (c.status !== "active")
     throw new UserError(
       c.status === "paused"
-        ? "Resume the community first. Nothing is checked while it is paused."
-        : "Go live first. The first check runs right after that.",
+        ? "Open the community again first. Nothing is checked while it is paused."
+        : "Open the community first. The first check runs right after that.",
     );
   await ctx.queue.send("gap-check", { communityId: c.id });
 }
@@ -254,15 +240,34 @@ export async function findMoveTargets(
 }
 
 /** Imported members who have not claimed their place, with the link the creator can send them. */
-export async function listUnclaimed(ctx: Ctx, creatorId: string, communityId: string, limit = 200) {
+export async function listUnclaimed(
+  ctx: Ctx,
+  creatorId: string,
+  communityId: string,
+  { search = "", page = 1, pageSize = 50 }: { search?: string; page?: number; pageSize?: number } = {},
+) {
   const c = await ownCommunity(ctx, creatorId, communityId);
-  const where = and(eq(s.importRows.communityId, c.id), isNull(s.importRows.claimedAt));
+  const term = search.trim().slice(0, 100);
+  const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+  const where = and(
+    eq(s.importRows.communityId, c.id),
+    isNull(s.importRows.claimedAt),
+    term
+      ? or(
+          ilike(s.importRows.name, pattern),
+          ilike(s.importRows.email, pattern),
+          ilike(s.importRows.username, pattern),
+          eq(s.importRows.externalUserId, term),
+        )
+      : undefined,
+  );
   const rows = await ctx.db
     .select()
     .from(s.importRows)
     .where(where)
     .orderBy(asc(s.importRows.paidUntil), s.importRows.id)
-    .limit(limit);
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
   const [total] = await ctx.db.select({ n: count() }).from(s.importRows).where(where);
   const items = [];
   for (const r of rows)

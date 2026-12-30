@@ -81,11 +81,18 @@ async function claimReminders(ctx: Ctx): Promise<void> {
     .from(s.importRows)
     .innerJoin(s.communities, eq(s.communities.id, s.importRows.communityId))
     .where(
-      and(isNull(s.importRows.claimedAt), isNotNull(s.importRows.email), gt(s.communities.claimEndsAt, now)),
+      and(
+        isNull(s.importRows.claimedAt),
+        isNotNull(s.importRows.email),
+        eq(s.communities.status, "active"),
+        gt(s.communities.claimEndsAt, now),
+      ),
     );
   for (const { row, c } of rows) {
     if (!c.claimStartedAt) continue;
-    const kind = dueClaimReminder(c.claimStartedAt, now);
+    // Somebody added later just got their first email, so their days count from then.
+    const from = new Date(Math.max(row.createdAt.getTime(), c.claimStartedAt.getTime()));
+    const kind = dueClaimReminder(from, now);
     if (!kind) continue;
     const added = await ctx.db
       .insert(s.notifications)

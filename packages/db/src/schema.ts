@@ -212,6 +212,8 @@ export const members = pgTable("members", {
   createdAt: createdAt(),
   /** Personal details were erased at the member's request. Payment records stay. */
   erasedAt: ts("erased_at"),
+  /** They left everything and want to be erased. We still need their accounts until they are out. */
+  eraseRequestedAt: ts("erase_requested_at"),
 });
 
 export const identities = pgTable(
@@ -509,6 +511,8 @@ export const gapRuns = pgTable(
       .$type<{ externalUserId: string; membershipId: string | null; displayName?: string }[]>()
       .notNull()
       .default([]),
+    /** People of `toRemove` the creator already looked at and left inside. They stay counted, quietly. */
+    leftInside: jsonb("left_inside").$type<string[]>().notNull().default([]),
     toAdd: jsonb("to_add").$type<{ externalUserId: string; membershipId: string }[]>().notNull().default([]),
     removedCount: integer("removed_count").notNull().default(0),
     error: text("error"),

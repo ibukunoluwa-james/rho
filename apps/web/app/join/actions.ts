@@ -4,6 +4,7 @@ import {
   eraseMember,
   findCommunityBySlug,
   findOwnMembership,
+  leaveAndErase,
   memberRetryAccess,
   memberSetAutoRenew,
   startCheckout,
@@ -46,7 +47,7 @@ export async function checkoutAction(_: Before, form: FormData): Result {
       details: { name, email, country },
       agreed: true,
       successUrl: `${page}/status?paid=1`,
-      cancelUrl: `${page}?payment=canceled`,
+      cancelUrl: `${page}?payment=canceled&plan=${planId}`,
     });
     return result.ok ? redirect(result.url) : fail(result.message);
   });
@@ -111,13 +112,18 @@ export async function claimAction(_: Before, form: FormData): Result {
   });
 }
 
-export async function eraseMeAction(_: Before, _form: FormData): Result {
+export async function eraseMeAction(_: Before, form: FormData): Result {
   return act("erase", async () => {
     const me = await currentMember();
     if (!me) return fail(SIGN_IN);
-    const r = await eraseMember(await getCtx(), me.member.id);
-    if (!r.ok) return fail(r.message ?? "Your data could not be deleted yet.");
+    const ctx = await getCtx();
+    let done = true;
+    if (text(form, "leave") === "true") done = (await leaveAndErase(ctx, me.member.id)).erased;
+    else {
+      const r = await eraseMember(ctx, me.member.id);
+      if (!r.ok) return fail(r.message ?? "Your data could not be deleted yet.");
+    }
     await signOut("member");
-    redirect("/me?deleted=1");
+    redirect(`/me?deleted=${done ? "1" : "soon"}`);
   });
 }

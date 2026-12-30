@@ -1,6 +1,7 @@
 export * from "./access.ts";
 export * from "./alerts.ts";
 export * from "./bot-setup.ts";
+export * from "./building.ts";
 export * from "./communities.ts";
 export * from "./config.ts";
 export * from "./context.ts";

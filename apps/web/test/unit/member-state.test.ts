@@ -11,6 +11,8 @@ const base: MembershipFacts = {
   accessError: null,
   accessAttempts: 0,
   joinedAt: null,
+  removedAt: null,
+  accessGrantedAt: null,
 };
 const open = { communityStatus: "active", justPaid: false } as const;
 const state = (change: Partial<MembershipFacts>, o: Parameters<typeof memberState>[1] = open) =>
@@ -27,6 +29,11 @@ test("from paying to being inside", () => {
 
 test("somebody who was inside and went away has left", () => {
   expect(state({ waitingFor: "member", joinedAt: new Date() })).toBe("left");
+  // Removed, paid again, and now the join button waits for them.
+  const [first, then] = [new Date(1_000), new Date(2_000)];
+  const again = { waitingFor: "member", joinedAt: first, removedAt: first } as const;
+  expect(state({ ...again, accessGrantedAt: then })).toBe("tap_to_join");
+  expect(state({ ...again, removedAt: then, accessGrantedAt: first })).toBe("left");
   expect(isMoving("left")).toBe(false);
 });
 

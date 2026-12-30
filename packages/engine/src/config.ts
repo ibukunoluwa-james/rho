@@ -17,6 +17,9 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   ENCRYPTION_KEYS: z.string().min(1),
   SUPPORT_EMAIL: optional,
+  /** Who runs this service, for the privacy page. The terms are the operator's own document. */
+  OPERATOR_NAME: optional,
+  TERMS_URL: optional,
   OPERATOR_EMAIL: optional,
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error", "silent"]).default("info"),
 

@@ -234,15 +234,7 @@ export async function startImport(
     added += rows.length;
   }
   // Known accounts do not need to do anything: their time starts counting right away.
-  if (!c.claimEndsAt || c.claimEndsAt < now)
-    await ctx.db
-      .update(s.communities)
-      .set({
-        claimStartedAt: now,
-        claimEndsAt: new Date(now.getTime() + CLAIM_PERIOD_DAYS * DAY),
-        mode: "report_only",
-      })
-      .where(eq(s.communities.id, c.id));
+  if (c.status !== "setup" && (!c.claimEndsAt || c.claimEndsAt < now)) await startClaiming(ctx, c.id);
   await audit(ctx.db, now, {
     communityId: c.id,
     actor: "creator",
@@ -250,6 +242,19 @@ export async function startImport(
     detail: { added, expired: preview.expired },
   });
   return { added, expired: preview.expired };
+}
+
+/** Before a community is open no link works, so the days only start to count when it opens. */
+export async function startClaiming(ctx: Ctx, communityId: string): Promise<void> {
+  const now = ctx.now();
+  await ctx.db
+    .update(s.communities)
+    .set({
+      claimStartedAt: now,
+      claimEndsAt: new Date(now.getTime() + CLAIM_PERIOD_DAYS * DAY),
+      mode: "report_only",
+    })
+    .where(eq(s.communities.id, communityId));
 }
 
 /** Sends the first claim emails. Safe to run again: nobody gets the first email twice. */
@@ -417,6 +422,44 @@ async function claimRow(
     await recalculate(ctx, tx, after, m.id);
     return { status: "claimed", communityId: c.id, slug: c.slug };
   });
+}
+
+const plain = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/**
+ * People on the creator's own list who still have paid time, but whose account we do not know until
+ * they claim their place. A member check cannot tell them from strangers. `likely` holds the
+ * strangers whose name is also on the list, by account ID.
+ */
+export async function unknownFromList(
+  ctx: Ctx,
+  communityId: string,
+  strangers: readonly { externalUserId: string; displayName?: string }[],
+): Promise<{ waiting: number; likely: Record<string, string> }> {
+  const rows = await ctx.db
+    .select({ name: s.importRows.name, username: s.importRows.username, email: s.importRows.email })
+    .from(s.importRows)
+    .where(
+      and(
+        eq(s.importRows.communityId, communityId),
+        isNull(s.importRows.claimedAt),
+        isNull(s.importRows.externalUserId),
+        gt(s.importRows.paidUntil, ctx.now()),
+      ),
+    );
+  const names = new Map<string, string>();
+  for (const r of rows)
+    for (const n of [r.name, r.username, r.email?.split("@")[0]]) {
+      const key = plain(n ?? "");
+      // Two letters fit half the internet.
+      if (key.length > 2 && !names.has(key)) names.set(key, r.name ?? r.email ?? key);
+    }
+  const likely: Record<string, string> = {};
+  for (const p of strangers) {
+    const found = names.get(plain(p.displayName ?? ""));
+    if (found) likely[p.externalUserId] = found;
+  }
+  return { waiting: rows.length, likely };
 }
 
 export async function importProgress(

@@ -1,11 +1,11 @@
 "use server";
 import { PLATFORMS, type Platform } from "@rho/core";
 import {
-  approveGapRun,
   completeTask,
   connectPaystack,
   connectWhatsApp,
   createCommunity,
+  decideGapRun,
   deleteOpenInvite,
   dismissGapRun,
   extendMember,
@@ -106,7 +106,7 @@ export async function saveSettingsAction(_: Before, form: FormData): Result {
 export async function saveSupportAction(_: Before, form: FormData): Result {
   return forCommunity("support", form, async ({ ctx, creatorId, communityId }) => {
     const supportContact = text(form, "support").trim();
-    if (!supportContact) return fail("Please enter an email address, a username or a link.");
+    if (!supportContact) return fail("Please enter an email address, a username or a link.", "support");
     await updateCommunity(ctx, creatorId, communityId, { supportContact });
     return ok("Contact saved.");
   });
@@ -120,7 +120,8 @@ export async function addExemptionAction(_: Before, form: FormData): Result {
     const typed = text(form, "account");
     // Members' numbers are saved in one form, so "0044 20…" and "+44 20…" must become the same.
     const account = c.platform === "whatsapp" ? normalizePhone(typed) : typed;
-    if (!account) return fail("Please enter the phone number with its country code, like +2348012345678.");
+    if (!account)
+      return fail("Please enter the phone number with its country code, like +2348012345678.", "account");
     await setExemption(ctx, creatorId, communityId, {
       externalUserId: account,
       kind,
@@ -305,11 +306,14 @@ export async function giftMemberAction(_: Before, form: FormData): Result {
   return forCommunity("gift", form, async ({ ctx, creatorId, communityId }) => {
     const { identity, member } = await getMember(ctx, creatorId, communityId, id(form, "member"));
     if (!identity) return fail("This member does not exist any more.");
+    const forEver = text(form, "how") === "always";
+    if (!forEver && !text(form, "endsAt")) return fail("Please choose the last day.", "endsAt");
     await setExemption(ctx, creatorId, communityId, {
       externalUserId: identity.externalUserId,
       kind: "gift",
       label: member?.name ?? identity.username,
-      endsAt: readEndDate(text(form, "endsAt"), ctx.now()),
+      endsAt: forEver ? null : readEndDate(text(form, "endsAt"), ctx.now()),
+      stopRenewal: checked(form, "stopRenewal"),
     });
     return ok("This member now has a free place.");
   });
@@ -376,15 +380,11 @@ export async function approveCheckAction(_: Before, form: FormData): Result {
   return forCommunity("check-approve", form, async ({ ctx, creatorId, communityId }) => {
     // Makes sure the community is theirs. The next step only looks at the community id.
     await ownCommunity(ctx, creatorId, communityId);
-    const approved = await approveGapRun(
-      ctx,
-      communityId,
-      id(form, "run"),
-      texts(form, "keep").slice(0, 50_000),
-    );
-    return approved
-      ? ok("Approved. The others are being removed now.")
-      : fail("This list is too old to act on, or was already handled. Run a new check.");
+    const [remove, keep] = [texts(form, "remove"), texts(form, "keep")].map((l) => l.slice(0, 50_000));
+    if (!remove?.length && !keep?.length) return fail("Choose for at least one person.");
+    const done = await decideGapRun(ctx, communityId, id(form, "run"), { remove, keep });
+    if (!done) return fail("This list is too old to act on, or was already handled. Run a new check.");
+    return ok(remove?.length ? "Saved. They are being removed now." : "Saved. They can stay for free.");
   });
 }
 
@@ -392,7 +392,7 @@ export async function dismissCheckAction(_: Before, form: FormData): Result {
   return forCommunity("check-dismiss", form, async ({ ctx, creatorId, communityId }) => {
     await ownCommunity(ctx, creatorId, communityId);
     await dismissGapRun(ctx, communityId, id(form, "run"));
-    return ok("Dismissed. Nobody was removed.");
+    return ok("They stay inside. Nobody was removed.");
   });
 }
 

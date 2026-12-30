@@ -1,4 +1,6 @@
+import { canCheckPhones, platformFee } from "@rho/engine";
 import Link from "next/link";
+import { ExampleBuilding } from "@/components/building.tsx";
 import { Month } from "@/components/month.tsx";
 import { appName, NavLink, Shell } from "@/components/shell.tsx";
 import { getCtx } from "@/lib/runtime.ts";
@@ -6,7 +8,7 @@ import { getCtx } from "@/lib/runtime.ts";
 const STEPS = [
   {
     title: "Connect your community",
-    text: "Add the bot to your Discord server, make your own Telegram bot, or paste your WhatsApp group link. We check that the bot has the rights it needs.",
+    text: "Add the bot to your Discord server, or make your own Telegram bot. We check that it has the rights it needs.",
   },
   {
     title: "Set your price",
@@ -24,18 +26,21 @@ const PLATFORMS = [
     pay: "Card and local payment methods, through your Stripe or Paystack account",
     enter: "Added to your server right after paying",
     leave: "Removed, or loses the paid role. You choose",
+    find: "Checked every 6 hours, everybody by name",
   },
   {
     name: "Telegram",
-    pay: "Telegram Stars, inside Telegram",
+    pay: "Telegram Stars, inside Telegram. Turning them into money takes up to 21 days",
     enter: "Taps one button. Only the account that paid is let in",
     leave: "Removed from the group or channel",
+    find: "Checked every 6 hours. People who were there before the bot are counted, not named",
   },
   {
     name: "WhatsApp",
     pay: "Card and local payment methods, through your Stripe or Paystack account",
     enter: "You let them in. We give you the list",
     leave: "You remove them. We give you the list and keep reminding you",
+    find: "WhatsApp shows this to nobody but you",
   },
 ];
 
@@ -53,23 +58,33 @@ const CASES = [
   {
     when: "Somebody gets in another way",
     answer:
-      "A regular check compares who is inside with who has paid. If a check would remove unusually many people, it stops and asks you first.",
+      "On Discord and Telegram, a check every 6 hours compares who is inside with who has paid. You choose who stays, or switch on automatic removal.",
   },
   { when: "A payment arrives late", answer: "The member is let back in, without you doing anything." },
 ];
 
+/** WhatsApp needs a business number of the people who run this. Without it, do not promise it. */
+async function hasWhatsApp(): Promise<boolean> {
+  try {
+    return canCheckPhones(await getCtx());
+  } catch {
+    return false;
+  }
+}
+
 /** Only says something about our fee when there is one. */
-async function trialDays(): Promise<number | null> {
+async function readFee(): Promise<{ trialDays: number; price: string | null } | null> {
   try {
     const ctx = await getCtx();
-    return ctx.platformBilling ? ctx.config.TRIAL_DAYS : null;
+    if (!ctx.platformBilling) return null;
+    return { trialDays: ctx.config.TRIAL_DAYS, price: await platformFee(ctx) };
   } catch {
     return null;
   }
 }
 
 export default async function Home() {
-  const trial = await trialDays();
+  const [fee, whatsApp] = await Promise.all([readFee(), hasWhatsApp()]);
   const start = (
     <Link href="/dashboard" className="btn btn-main min-h-12 px-6 text-lg" data-testid="start">
       Start your community
@@ -82,26 +97,37 @@ export default async function Home() {
           Sign in
         </NavLink>
       }
-    >
-      <div className="mt-6 grid items-end gap-8 sm:mt-12 lg:grid-cols-[8fr_5fr]">
-        <h1 className="text-display font-extrabold leading-[1.02] tracking-[-0.03em]">
-          They pay, they’re in.
-          <br />
-          It ends, they’re out.
-        </h1>
-        <div>
-          <p className="text-lg">
-            {appName()} runs the door of your paid Discord, Telegram or WhatsApp community. It takes the
-            payment, lets the member in, and keeps checking that the people inside are the people who paid.
-          </p>
-          <div className="mt-6">{start}</div>
-          {trial ? (
-            <p className="mt-3 text-soft">Free for the first {trial} days, then a flat monthly fee.</p>
-          ) : null}
+      hero={
+        <div className="grid gap-12 pt-10 sm:pt-16 lg:grid-cols-[7fr_5fr] lg:gap-14">
+          <div className="lg:pb-20">
+            <h1 className="text-display font-extrabold leading-[1.02] tracking-[-0.03em]">
+              They pay, they’re in.
+              <br />
+              It ends, they’re out.
+            </h1>
+            <p className="mt-6 max-w-lg text-lg">
+              {appName()} runs the door of your paid{" "}
+              {whatsApp ? "Discord, Telegram or WhatsApp" : "Discord or Telegram"} community. It takes the
+              payment, lets the member in, and takes them out when their paid time is over.
+            </p>
+            <div className="mt-8">{start}</div>
+            {fee ? (
+              <p className="mt-3 text-soft" data-testid="fee">
+                {fee.trialDays > 0 ? `Free for the first ${fee.trialDays} days, then ` : "Costs "}
+                {fee.price ? `${fee.price} a month` : "a flat monthly fee"}, however many members you have.
+              </p>
+            ) : null}
+          </div>
+          {/* The house stands on the edge of the page. */}
+          <div className="self-end">
+            <ExampleBuilding />
+          </div>
         </div>
+      }
+    >
+      <div className="mt-8 sm:mt-14">
+        <Month />
       </div>
-
-      <Month />
 
       <section className="mt-20">
         <h2 className="text-title font-bold">Set up in three steps</h2>
@@ -120,13 +146,14 @@ export default async function Home() {
       <section className="mt-20">
         <h2 className="text-title font-bold">What each platform allows</h2>
         <p className="mt-2 max-w-2xl">
-          Discord and Telegram work on their own. WhatsApp does not let any tool add people to a normal group,
-          so there the last tap is yours.
+          Discord and Telegram work on their own.
+          {whatsApp &&
+            " WhatsApp does not let any tool add people to a normal group, so there the last tap is yours."}
         </p>
         <div className="room mt-6 divide-y divide-line">
-          {PLATFORMS.map((p) => (
-            <div key={p.name} className="grid gap-4 p-5 md:grid-cols-[8rem_1fr_1fr_1fr]">
-              <h3 className="text-xl font-bold">{p.name}</h3>
+          {PLATFORMS.filter((p) => whatsApp || p.name !== "WhatsApp").map((p) => (
+            <div key={p.name} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-[7rem_1fr_1fr_1fr_1fr]">
+              <h3 className="text-xl font-bold sm:col-span-2 lg:col-span-1">{p.name}</h3>
               <dl className="contents">
                 <div>
                   <dt className="font-semibold text-soft">How they pay</dt>
@@ -139,6 +166,10 @@ export default async function Home() {
                 <div>
                   <dt className="font-semibold text-soft">Going out</dt>
                   <dd>{p.leave}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-soft">Who did not pay</dt>
+                  <dd>{p.find}</dd>
                 </div>
               </dl>
             </div>
@@ -158,7 +189,7 @@ export default async function Home() {
         </dl>
       </section>
 
-      <section className="mt-20 rounded-room bg-lamp p-6 text-lamp-ink sm:p-10">
+      <section className="night mt-20 rounded-room p-6 sm:p-10">
         <h2 className="text-title max-w-xl font-bold">Already have members? Bring them along.</h2>
         <p className="mt-3 max-w-xl text-lg">
           Upload your current list with the date each person has paid until. They keep their time, and you
@@ -166,7 +197,7 @@ export default async function Home() {
         </p>
         <Link
           href="/dashboard"
-          className="btn mt-6 min-h-12 bg-lamp-ink px-6 text-lg text-white"
+          className="btn btn-main mt-6 min-h-12 px-6 text-lg"
           data-testid="start-bottom"
         >
           Start your community

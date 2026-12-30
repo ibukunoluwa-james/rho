@@ -1,7 +1,7 @@
-import { DAY, type VerifiedWebhook } from "@rho/core";
+import { DAY, formatMoney, type VerifiedWebhook } from "@rho/core";
 import { type CreatorBillingStatus, type DbOrTx, schema as s } from "@rho/db";
 import { and, asc, eq, gt, isNull, lte, or } from "drizzle-orm";
-import { type AfterCommit, type Ctx, inTx } from "./context.ts";
+import { type AfterCommit, type Ctx, errorText, inTx } from "./context.ts";
 import { formatDate } from "./messages.ts";
 import { notifyCreator } from "./notify.ts";
 import type { CreatorRow } from "./store.ts";
@@ -153,4 +153,35 @@ export async function countLapsedCreators(ctx: Ctx): Promise<number> {
       ),
     );
   return rows.length;
+}
+
+const FEE_FRESH = 60 * 60_000;
+const FEE_PATIENCE = 1_500;
+const fees = new WeakMap<object, { text: string | null; at: number }>();
+
+/**
+ * Our monthly price, ready to show, like "$19". Null when it is unknown. Never holds up a page: a
+ * slow answer is kept for the next visitor.
+ */
+export async function platformFee(ctx: Ctx): Promise<string | null> {
+  const billing = ctx.platformBilling;
+  if (!billing) return null;
+  const known = fees.get(billing);
+  const now = ctx.now().getTime();
+  if (known && Math.abs(now - known.at) < FEE_FRESH) return known.text;
+  const asked = billing.getMonthlyPrice().then(
+    (p) => {
+      const text = p && formatMoney(p.amountMinor, p.currency);
+      fees.set(billing, { text, at: now });
+      return text;
+    },
+    (err: unknown) => {
+      ctx.log.warn({ err: errorText(err) }, "Could not read our own price");
+      return known?.text ?? null;
+    },
+  );
+  const patience = new Promise<string | null>((done) => {
+    setTimeout(() => done(known?.text ?? null), FEE_PATIENCE).unref();
+  });
+  return Promise.race([asked, patience]);
 }

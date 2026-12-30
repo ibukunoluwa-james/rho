@@ -21,6 +21,7 @@ You need two programs running all the time, the web app and the worker, and one 
    Keep a copy somewhere safe and away from the database. Without it, every connected bot, Paystack key and Discord sign-in has to be connected again.
 4. Set `SMTP_URL` and `MAIL_FROM`. Creators sign in with a link sent by email, so email must work.
 5. Set `OPERATOR_EMAIL` to the address that should get alerts.
+6. Set `OPERATOR_NAME` and `SUPPORT_EMAIL`. The privacy page and the foot of every page show them. Put the address of your own terms in `TERMS_URL`. Rho does not come with terms, so write them before you take real payments, and read the privacy page to see if your country asks for more.
 
 **On one machine:** add `POSTGRES_PASSWORD=<letters and digits>` to `.env`, then run `docker compose up -d --build`. Put something that handles https in front of port 3000.
 
@@ -57,6 +58,8 @@ Once the bot is in 100 servers, Discord has to approve it and the Server Members
 The worker tells Telegram where to send messages each time it starts. There is nothing to enter by hand.
 
 Every creator has a bot of their own, because Telegram pays Stars to the owner of the bot that sold them.
+
+Creators turn their Stars into money through Fragment, not through Rho. [Telegram's terms](https://telegram.org/tos/bot-developers) (section 6.2.4) name about $0.013 for each Star and a wait of up to 21 days. The lowest amount is 1,000 Stars. Rho shows these figures on the setup and plan pages. If Telegram changes them, change `STAR_IN_USD` in `packages/core/src/money.ts` and the text in the setup page.
 
 ## 4. Stripe
 
@@ -103,6 +106,8 @@ Paystack has to allow international payments on the creator's account before car
 
 You need a number on the [WhatsApp Business Platform](https://developers.facebook.com/docs/whatsapp/cloud-api). A number that is in use in the normal WhatsApp app cannot be used at the same time.
 
+Without these settings nobody can prove a phone number, so WhatsApp cannot be chosen for a new community and the front page does not mention it.
+
 1. Fill in `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN` (a permanent system user token), `WHATSAPP_APP_SECRET` and `WHATSAPP_BUSINESS_NUMBER`.
 2. Put any long random text in `WHATSAPP_VERIFY_TOKEN`. In the Meta app, set the webhook to `https://rho.example/api/webhooks/whatsapp` with the same text, and subscribe to `messages`.
 3. WhatsApp only allows free text within 24 hours of a person's last message. For reminders after that, submit a template with a body that has one variable, `{{1}}`, and put its name in `WHATSAPP_TEMPLATE`. Without one, members get their reminders by email.
@@ -116,7 +121,7 @@ Everything here was built and tested against stand-ins for these services, not a
 - [ ] Discord: pause invites in the server settings, then join again. The bot should still be able to add people.
 - [ ] Telegram: make a creator bot from the main bot. Pay with a small number of Stars, tap the join button, get in.
 - [ ] Telegram: refund the Stars. The account is removed.
-- [ ] Telegram: check that the Stars show up in the creator's balance.
+- [ ] Telegram: check that the Stars show up in the creator's balance, and that the payout figures above are still right.
 - [ ] Stripe: a subscription with a [test clock](https://docs.stripe.com/billing/testing/test-clocks) renews, then fails, then ends.
 - [ ] Stripe: a member from another country sees their own currency.
 - [ ] Paystack: first payment, automatic renewal and refund on a test key. Then one foreign card on a live key.

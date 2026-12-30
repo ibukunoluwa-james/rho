@@ -19,10 +19,16 @@ const problems: string[] = [];
 
 async function look(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `.data/ui/${name}.png`, fullPage: true });
-  const overflow = await page.evaluate<number>(
-    "document.documentElement.scrollWidth - document.documentElement.clientWidth",
-  );
-  expect(overflow, `${name} is wider than the screen`).toBeLessThanOrEqual(0);
+  const size = page.viewportSize() ?? { width: 1280, height: 860 };
+  // A small phone too, because that is where a badge or a long word breaks the page.
+  for (const width of [size.width, 360]) {
+    await page.setViewportSize({ ...size, width });
+    const overflow = await page.evaluate<number>(
+      "document.documentElement.scrollWidth - document.documentElement.clientWidth",
+    );
+    expect(overflow, `${name} is wider than a screen of ${width}`).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize(size);
 }
 
 async function control(page: Page, action: string): Promise<void> {
@@ -48,12 +54,24 @@ async function joinDiscord(page: Page, name: string, plan: string): Promise<void
 }
 
 async function payDiscord(page: Page, name: string, plan: string): Promise<void> {
+  // What is missing is said at the field, in our own words.
+  await page.getByTestId("join-pay").click();
+  await expect(page.getByTestId("form-error")).toHaveText("Please choose a plan.");
   await page.getByTestId("plan-choice").filter({ hasText: plan }).click();
   await page.getByTestId("join-name-field").fill(name);
   await page.getByTestId("join-email").fill(`${name}@demo.test`);
   await page.getByTestId("join-country").selectOption({ label: "Kenya" });
   await page.getByTestId("join-agree").check();
+  await expect(page.getByTestId("form-error")).toHaveCount(0);
   await look(page, `join-form-${name}`);
+  // The price stands on the button, because the plan is out of sight on a phone.
+  await expect(page.getByTestId("join-pay")).toContainText("Continue to pay $");
+  await page.getByTestId("join-pay").click();
+  // Going back must not change the plan behind their back.
+  await page.getByTestId("cancel").click();
+  await expect(page.getByTestId("join-note")).toContainText("Nothing was charged");
+  await expect(page.getByTestId("plan-choice").filter({ hasText: plan }).getByRole("radio")).toBeChecked();
+  await page.getByTestId("join-agree").check();
   await page.getByTestId("join-pay").click();
   await page.getByTestId("pay").click();
 }
@@ -80,10 +98,16 @@ test("the creator sees everybody, can open a member and gift time", async ({ bro
   await expect(creator.getByTestId("community").first()).toBeVisible();
   await look(creator, "dashboard");
   await creator.getByRole("link", { name: "Night Runners" }).click();
-  await expect(creator.getByTestId("count-active")).toContainText("7");
+  // 23 people joined over five weeks. One ran out, one got a refund, and Maya came in just now.
+  await expect(creator.getByTestId("count-active")).toContainText("22");
+  await expect(creator.getByTestId("count-removed")).toContainText("2");
+  await expect(creator.getByTestId("count-payment_failed")).toContainText("1");
+  // One window for each of the 24, and one for each person who never paid.
+  await expect(creator.getByTestId("building").locator(".pane")).toHaveCount(26);
+  await expect(creator.getByTestId("coming-days")).toBeVisible();
   await look(creator, "community");
   await creator.getByTestId("tab-members").click();
-  await expect(creator.getByTestId("member-row")).toHaveCount(7);
+  await expect(creator.getByTestId("member-row")).toHaveCount(24);
   await look(creator, "members");
   await creator.getByTestId("member-link").filter({ hasText: "maya" }).click();
   await expect(creator.getByTestId("member-status")).toBeVisible();
@@ -95,6 +119,37 @@ test("the creator sees everybody, can open a member and gift time", async ({ bro
     await expect(creator.getByRole("heading").first()).toBeVisible();
     await look(creator, name);
   }
+});
+
+test("a mistake is explained at its field, and a free place is asked about first", async () => {
+  await creator.getByTestId("tab-plans").click();
+  const form = creator.getByTestId("plan-form");
+  await form.getByTestId("plan-name").fill("Tiny");
+  // A comma means the same as a point, and the form reads the price back before anybody pays it.
+  await form.getByTestId("plan-price").fill("12,50");
+  await expect(form.getByTestId("plan-preview")).toContainText("Members pay $12.50 every month");
+  await form.getByTestId("plan-price").fill("0.10");
+  await form.getByTestId("plan-save").click();
+  await expect(form.getByTestId("form-error")).toContainText("Stripe takes at least $0.50");
+  await expect(form.getByTestId("plan-price")).toBeFocused();
+  await expect(form.getByTestId("plan-price")).toHaveAttribute("aria-invalid", "true");
+
+  await creator.getByTestId("tab-members").click();
+  await creator.getByTestId("member-link").filter({ hasText: "maya" }).click();
+  await creator.getByTestId("fold-gift").locator("summary").click();
+  await creator.getByTestId("gift").click();
+  await creator.getByTestId("gift-date").check();
+  await creator.getByTestId("gift-confirm").click();
+  await expect(creator.getByTestId("form-error")).toContainText("last day");
+  await look(creator, "gift");
+  await creator.getByTestId("gift-always").check();
+  await creator.getByTestId("gift-stop").uncheck();
+  await creator.getByTestId("gift-confirm").click();
+  await expect(creator.getByTestId("free-place-notice")).toContainText("no end date");
+  // And back, so the next tests find the same people as before. The section is still open.
+  await creator.getByTestId("exemption-end").click();
+  await creator.getByTestId("exemption-end-confirm").click();
+  await expect(creator.getByTestId("free-place-notice")).toHaveCount(0);
 });
 
 test("the member check lists people who never paid, and removes them once it is switched on", async () => {
@@ -109,8 +164,14 @@ test("the member check lists people who never paid, and removes them once it is 
   await checkNow();
   await look(creator, "check");
   // One stays as a guest, the other goes.
-  await creator.getByRole("checkbox", { name: /old_friend/ }).check();
+  await creator.getByRole("group", { name: "old_friend" }).getByLabel("Let stay").check();
+  await expect(creator.getByTestId("check-approve")).toHaveText("Let 1 person stay");
+  await creator.getByRole("group", { name: "sneaky_sam" }).getByLabel("Remove").check();
+  await expect(creator.getByTestId("check-approve")).toHaveText("Remove 1 person");
   await creator.getByTestId("check-approve").click();
+  await expect(creator.getByTestId("going")).toHaveText("sneaky_sam");
+  await expect(creator.getByTestId("staying")).toHaveText("old_friend");
+  await creator.getByTestId("check-approve-confirm").click();
   await hands.goto(DISCORD);
   await expect(inServer(hands, "sneaky_sam")).toHaveCount(0, { timeout: 40_000 });
   await expect(inServer(hands, "old_friend")).toBeVisible();

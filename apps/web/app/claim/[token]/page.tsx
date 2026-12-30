@@ -1,10 +1,12 @@
 import { botLink, findClaim } from "@rho/engine";
 import type { ReactNode } from "react";
 import { claimAction } from "@/app/join/actions.ts";
+import { Contact } from "@/components/contact.tsx";
 import { ActionForm, Submit } from "@/components/form.tsx";
+import { LocalTime } from "@/components/local-time.tsx";
 import { MemberSignIn, SignedInAs } from "@/components/member/sign-in.tsx";
 import { Shell } from "@/components/shell.tsx";
-import { Notice, When } from "@/components/ui.tsx";
+import { Notice } from "@/components/ui.tsx";
 import { first } from "@/lib/input.ts";
 import { readNote } from "@/lib/note.ts";
 import { getCtx } from "@/lib/runtime.ts";
@@ -58,7 +60,7 @@ export default async function Claim({ params, searchParams }: Props) {
   return (
     <Page title={`Claim your place in ${c.name}`}>
       <p>
-        Your membership is paid until <When at={row.paidUntil} />. Connect the account you use in the
+        Your membership is paid until <LocalTime at={row.paidUntil} />. Connect the account you use in the
         community, and your access goes on as before. It costs nothing.
       </p>
       {message && (
@@ -102,7 +104,9 @@ export default async function Claim({ params, searchParams }: Props) {
         )}
       </div>
       {c.supportContact && (
-        <p className="mt-10 text-soft">Questions? Contact the organiser: {c.supportContact}</p>
+        <p className="mt-10 text-soft">
+          Questions? Contact the organiser: <Contact value={c.supportContact} />
+        </p>
       )}
     </Page>
   );

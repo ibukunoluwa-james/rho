@@ -1,5 +1,6 @@
 import {
   clampRenewalWindow,
+  formatMoney,
   PermanentError,
   type Platform,
   PROVIDERS_BY_PLATFORM,
@@ -8,15 +9,22 @@ import {
   STARS_MAX_SUBSCRIPTION_PRICE,
 } from "@rho/core";
 import { newSecret, schema as s } from "@rho/db";
+import { STRIPE_MINIMUM } from "@rho/payments";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
-import { type Ctx, inTx } from "./context.ts";
+import { type Ctx, canCheckPhones, inTx } from "./context.ts";
 import { checkHealth, checkPaymentAccount, HEALTH_WARNINGS } from "./health.ts";
+import { importProgress, startClaiming } from "./imports.ts";
 import { type AccountRow, audit, type CommunityRow, type PlanRow, recalculate, SECRET } from "./store.ts";
 
 /** A refusal with a message for the person who asked. */
 export class UserError extends PermanentError {
   override name = "UserError";
-  constructor(message: string, code = "not_allowed") {
+  constructor(
+    message: string,
+    code = "not_allowed",
+    /** The form field it is about, so the message can stand next to it. */
+    readonly field?: string,
+  ) {
     super(code, message);
   }
 }
@@ -52,6 +60,9 @@ export async function listCommunities(ctx: Ctx, creatorId: string): Promise<Comm
     .orderBy(desc(s.communities.createdAt));
 }
 
+const NO_PHONE_CHECK =
+  "WhatsApp is not available here yet, because this service has no WhatsApp Business number. Members could not confirm their number.";
+
 export async function createCommunity(
   ctx: Ctx,
   creatorId: string,
@@ -59,6 +70,7 @@ export async function createCommunity(
 ): Promise<CommunityRow> {
   const name = input.name.trim().slice(0, 80);
   if (name.length < 2) throw new UserError("Please give your community a name.");
+  if (input.platform === "whatsapp" && !canCheckPhones(ctx)) throw new UserError(NO_PHONE_CHECK);
   const base = slugify(name);
   for (let i = 0; i < 6; i++) {
     const slug =
@@ -306,6 +318,18 @@ export interface PlanInput {
   currency: string;
 }
 
+/** Below this the payment page would not even open. Zero when the provider does not say. */
+async function lowestPrice(ctx: Ctx, c: CommunityRow, currency: string): Promise<number> {
+  if (c.platform === "telegram") return 0;
+  const [account] = c.paymentAccountId
+    ? await ctx.db
+        .select({ provider: s.paymentAccounts.provider })
+        .from(s.paymentAccounts)
+        .where(eq(s.paymentAccounts.id, c.paymentAccountId))
+    : [];
+  return account && account.provider !== "stripe" ? 0 : (STRIPE_MINIMUM[currency] ?? 0);
+}
+
 /** A changed price only applies to new members. Everybody else keeps what they agreed to. */
 export async function savePlan(
   ctx: Ctx,
@@ -319,7 +343,7 @@ export async function savePlan(
   if (!name) throw new UserError("Please give the plan a name.");
   if (!/^[A-Z]{3}$/.test(currency)) throw new UserError("Please choose a currency.");
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0 || input.amountMinor > 1_000_000_000)
-    throw new UserError("Please enter a price above zero.");
+    throw new UserError("Please enter a price above zero.", "not_allowed", "price");
   if (!Number.isInteger(input.periodCount) || input.periodCount < 1 || input.periodCount > 730)
     throw new UserError("Please check how long the plan lasts.");
   let { periodUnit, periodCount } = input;
@@ -329,8 +353,17 @@ export async function savePlan(
     if (input.amountMinor > STARS_MAX_SUBSCRIPTION_PRICE)
       throw new UserError(
         "Telegram allows at most 10,000 Stars for a renewing plan. Use a one-time pass for higher prices.",
+        "not_allowed",
+        "price",
       );
   }
+  const least = await lowestPrice(ctx, c, currency);
+  if (input.amountMinor < least)
+    throw new UserError(
+      `Stripe takes at least ${formatMoney(least, currency)} for one payment. Please choose a higher price.`,
+      "not_allowed",
+      "price",
+    );
   const days = { day: 1, week: 7, month: 28, year: 365 }[periodUnit] * periodCount;
   if (days > 3 * 366) throw new UserError("A plan can last at most 3 years.");
   if (input.kind === "renewing" && days < 7)
@@ -415,21 +448,31 @@ export async function getSetup(
         : "WhatsApp group";
   const steps: SetupStep[] = [
     { key: "connect", title: `Connect your ${place}`, done: Boolean(c.externalId), problems: [] },
-    {
-      key: "health",
-      title: "Check the bot's rights",
-      done:
-        Boolean(c.externalId) &&
-        blocking.length === 0 &&
-        (c.platform === "whatsapp" || c.healthCheckedAt !== null),
-      problems: blocking.map((p) => `${p.message} ${p.fix}`),
-    },
-    {
-      key: "payments",
-      title: "Connect your payment account",
-      done: account?.status === "active",
-      problems: account?.problems ?? [],
-    },
+    // WhatsApp has no bot. What counts there is that members can prove their number.
+    c.platform === "whatsapp"
+      ? {
+          key: "health",
+          title: "Members can confirm their number",
+          done: canCheckPhones(ctx),
+          problems: canCheckPhones(ctx) ? [] : [NO_PHONE_CHECK],
+        }
+      : {
+          key: "health",
+          title: "Check the bot’s rights",
+          done: Boolean(c.externalId) && blocking.length === 0 && c.healthCheckedAt !== null,
+          problems: blocking.map((p) => `${p.message} ${p.fix}`),
+        },
+    // Stars come with the bot, so on Telegram this is only a step when something is wrong with it.
+    ...(c.platform === "telegram" && (!c.externalId || account?.status === "active")
+      ? []
+      : [
+          {
+            key: "payments" as const,
+            title: c.platform === "telegram" ? "Get paid in Telegram Stars" : "Connect your payment account",
+            done: account?.status === "active",
+            problems: account?.problems ?? [],
+          },
+        ]),
     { key: "plan", title: "Add a plan and price", done: Boolean(plan), problems: [] },
     { key: "support", title: "Add a contact for members", done: Boolean(c.supportContact), problems: [] },
   ];
@@ -456,6 +499,10 @@ export async function goLive(
     .update(s.communities)
     .set({ status: "active" })
     .where(and(eq(s.communities.id, c.id), inArray(s.communities.status, ["setup", "paused"])));
+  if (c.status === "setup") {
+    const list = await importProgress(ctx, c.id);
+    if (list.total > list.claimed) await startClaiming(ctx, c.id);
+  }
   await audit(ctx.db, ctx.now(), { communityId: c.id, actor: "creator", action: "went_live" });
   // The first member check only reports. Nobody is removed until the creator has seen it.
   await ctx.queue.send("gap-check", { communityId: c.id });

@@ -79,7 +79,8 @@ export interface SimSession {
 export interface SimSubscription {
   id: string;
   object: "subscription";
-  status: "active" | "past_due" | "canceled" | "incomplete" | "incomplete_expired";
+  status: "active" | "trialing" | "past_due" | "canceled" | "incomplete" | "incomplete_expired";
+  trial_end: number | null;
   customer: string;
   currency: string;
   created: number;

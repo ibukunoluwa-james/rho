@@ -10,9 +10,10 @@ import {
   TemporaryError,
 } from "@rho/core";
 import { type DbOrTx, schema as s } from "@rho/db";
-import { and, desc, eq, inArray, isNull, lt, ne, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { identityRef, markInside, markOutside, syncAccess } from "./access.ts";
 import { type AfterCommit, type Ctx, errorText, inTx } from "./context.ts";
+import { unknownFromList } from "./imports.ts";
 import { notifyCreator, notifyMember } from "./notify.ts";
 import { audit, type CommunityRow, communityRef, type MembershipRow, recalculate } from "./store.ts";
 
@@ -107,6 +108,10 @@ export async function runGapCheck(
       toRemove: plan.toRemove,
       toAdd: plan.toAdd,
     };
+    const before = await lastLook(ctx, c.id);
+    const [left, others] = [[], []] as [GapPlan["toRemove"], GapPlan["toRemove"]];
+    for (const p of plan.toRemove) (before.left.has(p.externalUserId) ? left : others).push(p);
+    const leftInside = left.map((p) => p.externalUserId);
     await ctx.db
       .update(s.communities)
       .set({ lastGapCheckAt: startedAt, memberCount: platformCount ?? c.memberCount })
@@ -118,22 +123,49 @@ export async function runGapCheck(
 
     const claiming = c.claimStartedAt !== null && c.claimEndsAt !== null && c.claimEndsAt > startedAt;
     if (c.mode === "report_only" || claiming) {
-      await tell(ctx, c, "first_report", c.id, { count: plan.toRemove.length });
-      return finish({ ...values, status: "report_only" });
+      const { waiting } = await unknownFromList(ctx, c.id, []);
+      await tell(ctx, c, "first_report", c.id, { count: plan.toRemove.length, waiting });
+      return finish({ ...values, leftInside, status: "report_only" });
     }
-    if (exceedsSafetyLimit(plan.toRemove.length, platformCount ?? actual.length)) {
-      await tell(ctx, c, "safety_stop", run.id, { count: plan.toRemove.length });
-      return finish({ ...values, status: "needs_approval" });
+    // The creator said these can stay for now. Only the creator takes that back.
+    if (others.length === 0) return finish({ ...values, leftInside, status: "dismissed" });
+    if (exceedsSafetyLimit(others.length, platformCount ?? actual.length)) {
+      // The same names again are no news.
+      if (others.some((p) => !before.listed.has(p.externalUserId)))
+        await tell(ctx, c, "safety_stop", run.id, { count: others.length });
+      return finish({ ...values, leftInside, status: "needs_approval" });
     }
-    const removedCount = await removeAll(ctx, c, plan.toRemove);
-    return finish({ ...values, status: "applied", removedCount });
+    const removedCount = await removeAll(ctx, c, others);
+    return left.length > 0
+      ? finish({ ...values, toRemove: left, leftInside, status: "dismissed", removedCount })
+      : finish({ ...values, status: "applied", removedCount });
   } catch (err) {
     ctx.log.error({ communityId, err: errorText(err) }, "The member check failed");
     return finish({
       status: "failed",
-      error: err instanceof PermanentError ? err.userMessage : errorText(err),
+      // The raw answer is in the log. The creator needs to know what it means for their members.
+      error:
+        err instanceof PermanentError
+          ? err.userMessage
+          : err instanceof TemporaryError
+            ? `${PLATFORM[c.platform]} did not answer, so nobody was checked or removed. We try again at the next check.`
+            : "Something went wrong on our side, so nobody was removed. We try again at the next check.",
     });
   }
+}
+
+/**
+ * What the check before this one listed, and whom the creator left inside. Those people are never
+ * removed by a check, and the creator is not asked about them again every 6 hours.
+ */
+async function lastLook(ctx: Ctx, communityId: string): Promise<{ left: Set<string>; listed: Set<string> }> {
+  const [run] = await ctx.db
+    .select({ left: s.gapRuns.leftInside, listed: s.gapRuns.toRemove })
+    .from(s.gapRuns)
+    .where(and(eq(s.gapRuns.communityId, communityId), notInArray(s.gapRuns.status, ["running", "failed"])))
+    .orderBy(desc(s.gapRuns.startedAt))
+    .limit(1);
+  return { left: new Set(run?.left), listed: new Set(run?.listed.map((p) => p.externalUserId)) };
 }
 
 async function tell(
@@ -194,6 +226,7 @@ async function lookUpOneByOne(
   return out;
 }
 
+const PLATFORM = { discord: "Discord", telegram: "Telegram", whatsapp: "WhatsApp" } as const;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Corrects `actual` where the platform disagrees with us. Newer changes win over this older list. */
@@ -376,7 +409,6 @@ export async function removeStray(
   return result.status === "removed";
 }
 
-/** The creator looked at the list and said yes. `keep` holds the people they want to leave inside. */
 export async function applyGapRun(ctx: Ctx, runId: string): Promise<void> {
   const [run] = await ctx.db.select().from(s.gapRuns).where(eq(s.gapRuns.id, runId));
   if (run?.status !== "approved") return;
@@ -387,13 +419,19 @@ export async function applyGapRun(ctx: Ctx, runId: string): Promise<void> {
     .update(s.gapRuns)
     .set({ status: "applied", removedCount: run.removedCount + removedCount, finishedAt: ctx.now() })
     .where(eq(s.gapRuns.id, run.id));
+  // Somebody is still inside without an answer, so show the list as it is now.
+  if (run.leftInside.length > 0) await ctx.queue.send("gap-check", { communityId: c.id });
 }
 
-export async function approveGapRun(
+/**
+ * The creator went through the list. Only the people named in `remove` go, and `keep` get a free
+ * place. Everybody else stays as they are, so a name nobody looked at never costs a place.
+ */
+export async function decideGapRun(
   ctx: Ctx,
   communityId: string,
   runId: string,
-  keep: string[] = [],
+  choice: { remove?: string[]; keep?: string[] },
 ): Promise<boolean> {
   return inTx(ctx, async (tx, after) => {
     const now = ctx.now();
@@ -402,40 +440,53 @@ export async function approveGapRun(
       .from(s.gapRuns)
       .where(and(eq(s.gapRuns.id, runId), eq(s.gapRuns.communityId, communityId)))
       .for("update");
-    if (!run || (run.status !== "needs_approval" && run.status !== "report_only")) return false;
+    if (!run || !["needs_approval", "report_only", "dismissed"].includes(run.status)) return false;
     // Never act on an old picture of the community.
     if (run.startedAt.getTime() < now.getTime() - 3 * DAY) return false;
-    const keepSet = new Set(keep);
-    for (const id of keepSet)
-      if (run.toRemove.some((p) => p.externalUserId === id))
-        await tx
-          .insert(s.exemptions)
-          .values({
+    const [keeps, removes] = [new Set(choice.keep), new Set(choice.remove)];
+    const keep = run.toRemove.filter((p) => keeps.has(p.externalUserId));
+    const remove = run.toRemove.filter((p) => removes.has(p.externalUserId) && !keeps.has(p.externalUserId));
+    if (keep.length + remove.length === 0) return false;
+    if (keep.length > 0)
+      await tx
+        .insert(s.exemptions)
+        .values(
+          keep.map((p) => ({
             communityId,
-            externalUserId: id,
-            kind: "guest",
-            label: run.toRemove.find((p) => p.externalUserId === id)?.displayName ?? null,
-          })
-          .onConflictDoNothing();
+            externalUserId: p.externalUserId,
+            kind: "guest" as const,
+            label: p.displayName ?? null,
+          })),
+        )
+        .onConflictDoNothing();
+    const decided = new Set([...keep, ...remove]);
     await tx
       .update(s.gapRuns)
-      .set({ status: "approved", toRemove: run.toRemove.filter((p) => !keepSet.has(p.externalUserId)) })
+      .set({
+        status: "approved",
+        toRemove: remove,
+        leftInside: run.toRemove.filter((p) => !decided.has(p)).map((p) => p.externalUserId),
+      })
       .where(eq(s.gapRuns.id, runId));
     await audit(tx, now, {
       communityId,
       actor: "creator",
       action: "check_approved",
-      detail: { remove: run.toRemove.length - keepSet.size, keep: keepSet.size },
+      detail: { remove: remove.length, keep: keep.length },
     });
     after.send("apply-gap", { runId });
     return true;
   });
 }
 
+/** Nobody goes for now. The next checks do not ask about the same people again. */
 export async function dismissGapRun(ctx: Ctx, communityId: string, runId: string): Promise<void> {
   await ctx.db
     .update(s.gapRuns)
-    .set({ status: "dismissed" })
+    .set({
+      status: "dismissed",
+      leftInside: sql`(select coalesce(jsonb_agg(p -> 'externalUserId'), '[]') from jsonb_array_elements(${s.gapRuns.toRemove}) p)`,
+    })
     .where(
       and(
         eq(s.gapRuns.id, runId),

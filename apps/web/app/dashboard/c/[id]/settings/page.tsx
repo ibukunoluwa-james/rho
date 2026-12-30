@@ -61,7 +61,7 @@ export default async function Settings({ params }: { params: Promise<{ id: strin
         <Field
           label="Terms"
           name="terms"
-          hint="Members agree to this before they pay. Say what they get, how refunds work, and what gets somebody removed."
+          hint="Shown on your join page, below our own points about payments and access. Say what members get, how refunds work, and what gets somebody removed."
         >
           {({ id, describedBy }) => (
             <textarea

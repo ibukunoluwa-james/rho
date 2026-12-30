@@ -14,12 +14,14 @@ import {
   unblockMemberAction,
 } from "@/app/dashboard/actions.ts";
 import { Confirm } from "@/components/confirm.tsx";
+import { CopyLink } from "@/components/copy.tsx";
 import { ActionForm, Submit } from "@/components/form.tsx";
 import { RefreshEvery } from "@/components/live.tsx";
-import { Day, Empty, Field, Notice, PaidTimeLine, Section, Status, When } from "@/components/ui.tsx";
+import { Day, Empty, Field, Fold, Notice, PaidTimeLine, Section, Status, When } from "@/components/ui.tsx";
 import { countryName } from "@/lib/countries.ts";
 import { describeHistory, PAYMENT_KIND, PAYMENT_STATUS, PLACE_NAME, PROVIDER_NAME } from "@/lib/history.ts";
 import { first } from "@/lib/input.ts";
+import { joinLink } from "@/lib/links.ts";
 import { getCtx } from "@/lib/runtime.ts";
 import { requireCommunity } from "@/lib/session.ts";
 
@@ -58,13 +60,15 @@ export default async function Member({ params, searchParams }: Props) {
   const name = member?.name ?? identity?.username ?? identity?.externalUserId ?? "This member";
   const place = PLACE_NAME[c.platform];
   const values = { community: c.id, member: m.id };
+  const link = status === "left" ? await joinLink(ctx, c) : null;
   const inside = m.desired === "in";
+  const renews = m.autoRenew && !m.lastRenewalError && !exemption && m.paidThrough !== null;
   const currentStart =
     payments.filter((p) => p.status === "succeeded" && p.periodEnd > now).at(-1)?.periodStart ??
     m.accessGrantedAt;
-  // We charge Paystack cards ourselves, so there the next charge moves along with the extra days.
-  const biller = payments.find((p) => p.provider !== "manual")?.provider;
-  const renewsAt = m.autoRenew && biller && biller !== "paystack" ? PROVIDER_NAME[biller] : null;
+  const running = inside && m.paidThrough !== null && m.paidThrough > now;
+  // Telegram never moves the day of a charge, so extra days would vanish under the next paid month.
+  const fixedDay = running && m.autoRenew && c.platform === "telegram";
   const charged = m.autoRenew ? " They are not charged again." : "";
 
   const facts: [string, ReactNode][] = [
@@ -85,7 +89,7 @@ export default async function Member({ params, searchParams }: Props) {
     ["Renews on its own", m.autoRenew ? "Yes" : "No"],
     ["Paid until", m.paidThrough ? <When key="p" at={m.paidThrough} /> : "No paid time"],
     [
-      "Access ends",
+      renews ? "If a renewal fails, access ends" : "Access ends",
       m.removeAt ? <When key="r" at={m.removeAt} /> : exemption && inside ? "No end date" : "No access",
     ],
   ];
@@ -103,13 +107,18 @@ export default async function Member({ params, searchParams }: Props) {
           {name}
         </h1>
         <span data-testid="member-status">
-          <Status value={status} left={m.waitingFor === "member" && m.joinedAt !== null} />
+          <Status value={status} />
         </span>
       </div>
 
       {inside && currentStart && (
         <div className="mt-4">
-          <PaidTimeLine from={currentStart} until={m.removeAt} now={now} />
+          <PaidTimeLine
+            from={currentStart}
+            until={renews ? m.paidThrough : m.removeAt}
+            now={now}
+            renews={renews}
+          />
         </div>
       )}
       {m.lastRenewalError && inside && (
@@ -124,6 +133,37 @@ export default async function Member({ params, searchParams }: Props) {
               "soon"
             )}
             .
+          </Notice>
+        </div>
+      )}
+      {exemption && inside && (
+        <div className="mt-4">
+          <Notice title="This is a free place" testId="free-place-notice">
+            {name} can stay without paying
+            {exemption.endsAt ? (
+              <>
+                {" "}
+                until <When at={exemption.endsAt} />
+              </>
+            ) : (
+              ", with no end date"
+            )}
+            .
+          </Notice>
+        </div>
+      )}
+      {status === "left" && (
+        <div className="mt-4">
+          <Notice title={`${name} left the ${place} by themselves`} testId="left-notice">
+            <p>
+              We do not pull them back in. While their paid time lasts, they can come back with your join
+              link.
+            </p>
+            {link && (
+              <div className="mt-3">
+                <CopyLink value={link} label="Copy the link" testId="copy-return-link" />
+              </div>
+            )}
           </Notice>
         </div>
       )}
@@ -157,13 +197,13 @@ export default async function Member({ params, searchParams }: Props) {
       )}
 
       <div className="mt-8 grid gap-x-12 gap-y-10 lg:grid-cols-[3fr_2fr]">
-        <div>
+        <div className="min-w-0">
           <Section title="Details">
             <dl className="divide-y divide-line border-y border-line">
               {facts.map(([label, value]) => (
                 <div key={label} className="grid gap-x-4 py-2.5 sm:grid-cols-[11rem_1fr]">
                   <dt className="text-soft">{label}</dt>
-                  <dd className="break-words font-medium">{value}</dd>
+                  <dd className="min-w-0 font-medium wrap-anywhere">{value}</dd>
                 </div>
               ))}
             </dl>
@@ -239,216 +279,266 @@ export default async function Member({ params, searchParams }: Props) {
           </Section>
         </div>
 
-        <div>
-          <Section title="Give more time">
-            <ActionForm
-              action={extendMemberAction}
-              values={values}
-              className="space-y-4"
-              testId="extend-form"
-              clearOnOk
-            >
-              <Field
-                label="Days to add"
-                name="days"
-                hint={
-                  inside && m.paidThrough && m.paidThrough > now
-                    ? `Added after the time that is already paid.${renewsAt ? ` ${renewsAt} still charges on the usual date.` : ""}`
-                    : "Counts from now, and lets them back in."
-                }
-              >
-                {({ id: fieldId, describedBy }) => (
-                  <input
-                    id={fieldId}
-                    name="days"
-                    type="number"
-                    min={1}
-                    max={3650}
-                    defaultValue={7}
-                    required
-                    aria-describedby={describedBy}
-                    className="field max-w-32"
-                    data-testid="extend-days"
-                  />
-                )}
-              </Field>
-              <Field label="Note for yourself (optional)" name="note">
-                {({ id: fieldId }) => (
-                  <input
-                    id={fieldId}
-                    name="note"
-                    maxLength={300}
-                    className="field"
-                    data-testid="extend-note"
-                  />
-                )}
-              </Field>
-              <Submit tone="plain" testId="extend-submit">
-                Add days
-              </Submit>
-            </ActionForm>
-          </Section>
-
-          <Section title="Free place">
-            {exemption ? (
-              <>
-                <p>
-                  {name} can stay without paying
-                  {exemption.endsAt ? (
-                    <>
-                      {" "}
-                      until <When at={exemption.endsAt} />
-                    </>
-                  ) : (
-                    ", with no end date"
-                  )}
-                  .
+        <div className="min-w-0">
+          <Section title="Change this membership">
+            <Fold title="Give more time" testId="fold-extend">
+              {fixedDay ? (
+                <p data-testid="extend-not-possible">
+                  This plan renews on its own, and Telegram always charges on the same day. Extra days would
+                  be lost in the next paid month. You can give a free place instead.
                 </p>
-                <div className="mt-3">
-                  <Confirm
-                    trigger="End free place"
-                    title={`End the free place of ${name}?`}
-                    confirm="End it"
-                    action={removeExemptionAction}
-                    values={{ community: c.id, account: exemption.externalUserId }}
-                    testId="exemption-end"
-                  >
-                    <p>If they have no paid time left, they are removed from the {place} now.</p>
-                  </Confirm>
-                </div>
-              </>
-            ) : (
-              <ActionForm action={giftMemberAction} values={values} className="space-y-4" testId="gift-form">
-                <Field
-                  label="Until (optional)"
-                  name="endsAt"
-                  hint="End of that day, UTC. Leave empty for no end date."
+              ) : (
+                <ActionForm
+                  action={extendMemberAction}
+                  values={values}
+                  className="space-y-4"
+                  testId="extend-form"
+                  clearOnOk
                 >
-                  {({ id: fieldId, describedBy }) => (
-                    <input
-                      id={fieldId}
-                      name="endsAt"
-                      type="date"
-                      aria-describedby={describedBy}
-                      className="field max-w-48"
-                      data-testid="gift-until"
-                    />
-                  )}
-                </Field>
-                <Submit tone="plain" testId="gift-submit">
-                  Give a free place
-                </Submit>
-              </ActionForm>
-            )}
-          </Section>
-
-          <Section
-            title="Move to another account"
-            lead="For somebody who lost their account, or paid with the wrong one. They sign in with the other account first, so it shows up here."
-          >
-            <search>
-              <form className="flex gap-2">
-                <label htmlFor="move" className="sr-only">
-                  Find the other account
-                </label>
-                <input
-                  id="move"
-                  name="move"
-                  type="search"
-                  defaultValue={moveSearch}
-                  placeholder="Name, email or username"
-                  className="field"
-                  data-testid="move-search"
-                />
-                <button type="submit" className="btn btn-plain" data-testid="move-search-go">
-                  Find
-                </button>
-              </form>
-            </search>
-            {moveSearch && targets.length === 0 && (
-              <p className="mt-3 text-soft">No account without a membership matches “{moveSearch}”.</p>
-            )}
-            <ul className="mt-3 divide-y divide-line">
-              {targets.map((t) => {
-                const other = t.name ?? t.username ?? t.externalUserId;
-                return (
-                  <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span className="min-w-0 break-words">
-                      <span className="font-semibold">{other}</span>{" "}
-                      <span className="text-soft">{t.username ? `@${t.username}` : t.externalUserId}</span>
-                    </span>
-                    <Confirm
-                      trigger="Move here"
-                      title={`Move the membership to ${other}?`}
-                      confirm="Move it"
-                      tone="main"
-                      action={moveMemberAction}
-                      values={{ ...values, to: t.id }}
-                      small
-                      testId="move"
-                    >
-                      <p>
-                        {other} gets the paid time and the payment history. {name} loses access.
-                      </p>
-                    </Confirm>
-                  </li>
-                );
-              })}
-            </ul>
-          </Section>
-
-          <Section title={m.banned ? "Blocked" : "End the membership"}>
-            {m.banned ? (
-              <>
-                <p>This account cannot get in or buy a plan.</p>
-                <ActionForm action={unblockMemberAction} values={values} className="mt-3">
-                  <Submit tone="plain" testId="unblock">
-                    Unblock
+                  <Field
+                    label="Days to add"
+                    name="days"
+                    hint={
+                      running
+                        ? `Added after the time that is already paid.${m.autoRenew ? " Their next payment moves by as many days." : ""}`
+                        : inside
+                          ? "They are still inside. The days count from now. If their payment goes through after all, that month counts from the day it was due."
+                          : "Counts from now, and lets them back in."
+                    }
+                  >
+                    {({ id: fieldId, describedBy }) => (
+                      <input
+                        id={fieldId}
+                        name="days"
+                        type="number"
+                        min={1}
+                        max={3650}
+                        defaultValue={7}
+                        required
+                        aria-describedby={describedBy}
+                        className="field max-w-32"
+                        data-testid="extend-days"
+                      />
+                    )}
+                  </Field>
+                  <Field label="Note for yourself (optional)" name="note">
+                    {({ id: fieldId }) => (
+                      <input
+                        id={fieldId}
+                        name="note"
+                        maxLength={300}
+                        className="field"
+                        data-testid="extend-note"
+                      />
+                    )}
+                  </Field>
+                  <Submit tone="plain" testId="extend-submit">
+                    Add days
                   </Submit>
                 </ActionForm>
-              </>
-            ) : (
-              <div className="flex flex-wrap gap-3">
-                {(inside || m.actual !== "out") && (
+              )}
+            </Fold>
+
+            <Fold title={exemption ? "End the free place" : "Give a free place"} testId="fold-gift">
+              {exemption ? (
+                <Confirm
+                  trigger="End free place"
+                  title={`End the free place of ${name}?`}
+                  confirm="End it"
+                  action={removeExemptionAction}
+                  values={{ community: c.id, account: exemption.externalUserId }}
+                  testId="exemption-end"
+                >
+                  <p>If they have no paid time left, they are removed from the {place} now.</p>
+                </Confirm>
+              ) : (
+                <Confirm
+                  trigger="Give a free place"
+                  title={`Give ${name} a free place?`}
+                  confirm="Give it"
+                  tone="main"
+                  action={giftMemberAction}
+                  values={values}
+                  testId="gift"
+                >
+                  <fieldset className="group space-y-3">
+                    <legend className="mb-2 font-semibold">For how long?</legend>
+                    <label className="flex gap-3">
+                      <input
+                        type="radio"
+                        name="how"
+                        value="date"
+                        required
+                        data-missing="Please choose for how long."
+                        className="choice"
+                        data-testid="gift-date"
+                      />
+                      Until a date
+                    </label>
+                    {/* Only asked for when it matters. */}
+                    <div className="hidden pl-8 group-has-[[value=date]:checked]:block">
+                      <Field label="Last day" name="endsAt" hint="Until the end of that day, UTC.">
+                        {({ id: fieldId, describedBy }) => (
+                          <input
+                            id={fieldId}
+                            name="endsAt"
+                            type="date"
+                            aria-describedby={describedBy}
+                            className="field max-w-48"
+                            data-testid="gift-until"
+                          />
+                        )}
+                      </Field>
+                    </div>
+                    <label className="flex gap-3">
+                      <input
+                        type="radio"
+                        name="how"
+                        value="always"
+                        className="choice"
+                        data-testid="gift-always"
+                      />
+                      No end date
+                    </label>
+                  </fieldset>
+                  {m.autoRenew && (
+                    <label className="flex gap-3">
+                      <input
+                        type="checkbox"
+                        name="stopRenewal"
+                        value="true"
+                        defaultChecked
+                        className="choice"
+                        data-testid="gift-stop"
+                      />
+                      <span>
+                        <span className="font-semibold">
+                          Also stop their payments
+                          {m.priceMinor && m.priceCurrency
+                            ? ` of ${formatMoney(m.priceMinor, m.priceCurrency)}`
+                            : ""}
+                        </span>
+                        <span className="block text-soft">
+                          Only they can start them again, by choosing a plan. Without this, they are still
+                          charged.
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </Confirm>
+              )}
+            </Fold>
+
+            <Fold title="Move to another account" open={moveSearch !== ""} testId="fold-move">
+              <p className="mb-4 text-soft">
+                For somebody who lost their account, or paid with the wrong one. They sign in with the other
+                account first, so it shows up here.
+              </p>
+              <search>
+                <form className="flex gap-2">
+                  <label htmlFor="move" className="sr-only">
+                    Find the other account
+                  </label>
+                  <input
+                    id="move"
+                    name="move"
+                    type="search"
+                    defaultValue={moveSearch}
+                    placeholder="Name, email or username"
+                    className="field"
+                    data-testid="move-search"
+                  />
+                  <button type="submit" className="btn btn-plain" data-testid="move-search-go">
+                    Find
+                  </button>
+                </form>
+              </search>
+              {moveSearch && targets.length === 0 && (
+                <p className="mt-3 text-soft">No account without a membership matches “{moveSearch}”.</p>
+              )}
+              <ul className="mt-3 divide-y divide-line">
+                {targets.map((t) => {
+                  const other = t.name ?? t.username ?? t.externalUserId;
+                  return (
+                    <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                      <span className="min-w-0 break-words">
+                        <span className="font-semibold">{other}</span>{" "}
+                        <span className="text-soft">{t.username ? `@${t.username}` : t.externalUserId}</span>
+                      </span>
+                      <Confirm
+                        trigger="Move here"
+                        title={`Move the membership to ${other}?`}
+                        confirm="Move it"
+                        tone="main"
+                        action={moveMemberAction}
+                        values={{ ...values, to: t.id }}
+                        small
+                        testId="move"
+                      >
+                        <p>
+                          {other} gets the paid time and the payment history. {name} loses access.
+                        </p>
+                      </Confirm>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Fold>
+
+            <Fold title={m.banned ? "Unblock" : "Remove or block"} testId="fold-end">
+              {m.banned ? (
+                <>
+                  <p>This account cannot get in or buy a plan.</p>
+                  <ActionForm action={unblockMemberAction} values={values} className="mt-3">
+                    <Submit tone="plain" testId="unblock">
+                      Unblock
+                    </Submit>
+                  </ActionForm>
+                </>
+              ) : (
+                <div className="flex flex-wrap gap-3">
+                  {(inside || m.actual !== "out") && (
+                    <Confirm
+                      trigger="Remove"
+                      title={`Remove ${name}?`}
+                      confirm="Remove now"
+                      action={removeMemberAction}
+                      values={values}
+                      testId="remove"
+                    >
+                      <p>
+                        {name} loses access to the {place} now, even if there is paid time left.{charged} No
+                        money is given back. Use Refund for that. They can buy a plan again later.
+                      </p>
+                      <Field label="Note for yourself (optional)" name="note" scope="remove">
+                        {({ id: fieldId }) => (
+                          <input id={fieldId} name="note" maxLength={300} className="field" />
+                        )}
+                      </Field>
+                    </Confirm>
+                  )}
                   <Confirm
-                    trigger="Remove"
-                    title={`Remove ${name}?`}
-                    confirm="Remove now"
+                    trigger="Block"
+                    title={`Block ${name}?`}
+                    confirm="Block now"
                     action={removeMemberAction}
-                    values={values}
-                    testId="remove"
+                    values={{ ...values, block: "true" }}
+                    testId="block"
                   >
                     <p>
-                      {name} loses access to the {place} now, even if there is paid time left.{charged} No
-                      money is given back. Use Refund for that. They can buy a plan again later.
+                      {name} loses access to the {place} now and cannot buy a plan again until you unblock
+                      them.
+                      {charged} No money is given back.
                     </p>
-                    <Field label="Note for yourself (optional)" name="note" scope="remove">
+                    <Field label="Note for yourself (optional)" name="note" scope="block">
                       {({ id: fieldId }) => (
                         <input id={fieldId} name="note" maxLength={300} className="field" />
                       )}
                     </Field>
                   </Confirm>
-                )}
-                <Confirm
-                  trigger="Block"
-                  title={`Block ${name}?`}
-                  confirm="Block now"
-                  action={removeMemberAction}
-                  values={{ ...values, block: "true" }}
-                  testId="block"
-                >
-                  <p>
-                    {name} loses access to the {place} now and cannot buy a plan again until you unblock them.
-                    {charged} No money is given back.
-                  </p>
-                  <Field label="Note for yourself (optional)" name="note" scope="block">
-                    {({ id: fieldId }) => (
-                      <input id={fieldId} name="note" maxLength={300} className="field" />
-                    )}
-                  </Field>
-                </Confirm>
-              </div>
-            )}
+                </div>
+              )}
+            </Fold>
           </Section>
         </div>
       </div>

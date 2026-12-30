@@ -1,4 +1,4 @@
-import { DAY, HOUR, MINUTE } from "@rho/core";
+import { DAY, HOUR, MINUTE, PermanentError } from "@rho/core";
 import { schema as s } from "@rho/db";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -83,6 +83,37 @@ describe("buying", () => {
     expect(await buy(other.id, w.pass.id)).toMatchObject({ ok: false, reason: "closed" });
   });
 
+  it("does not put a price on sale that Stripe would refuse", async () => {
+    const save = (amountMinor: number, currency: string) =>
+      engine.savePlan(w.ctx, w.creator.id, w.community.id, {
+        name: "Tiny",
+        kind: "fixed",
+        periodUnit: "day",
+        periodCount: 30,
+        amountMinor,
+        currency,
+      });
+    await expect(save(10, "USD")).rejects.toMatchObject({
+      field: "price",
+      userMessage: expect.stringContaining("$0.50"),
+    });
+    await expect(save(17_499, "HUF")).rejects.toMatchObject({ field: "price" });
+    expect((await save(50, "USD")).amountMinor).toBe(50);
+  });
+
+  it("tells the organiser, not the buyer, why the payment page did not open", async () => {
+    const { identity } = await person("9009");
+    w.provider.createCheckout = async () => {
+      throw new PermanentError("stripe_amount_too_small", "This price is below the lowest amount.");
+    };
+    const tries = [await buy(identity.id), await buy(identity.id)];
+    for (const t of tries)
+      expect(t).toMatchObject({ ok: false, message: expect.stringContaining("told the organiser") });
+    const told = await w.notes("plan_refused");
+    expect(told).toHaveLength(1);
+    expect(JSON.stringify(told)).toContain("below the lowest amount");
+  });
+
   it("closes a failing subscription before it sells a new one", async () => {
     const ada = await w.member("ada");
     w.jump(31 * DAY);
@@ -120,6 +151,43 @@ describe("what a creator can do", () => {
     expect(w.isInside(ada)).toBe(false);
     await engine.extendMember(w.ctx, ...id, 5);
     await w.drain();
+    expect(w.isInside(ada)).toBe(true);
+  });
+
+  it("moves the next charge when a renewing member gets extra days, or changes nothing", async () => {
+    const ada = await w.member("ada");
+    const id = [w.creator.id, w.community.id, ada.membershipId] as const;
+    const due = (await w.row(ada)).paidThrough?.getTime() ?? 0;
+    w.provider.down = true;
+    await expect(engine.extendMember(w.ctx, ...id, 7)).rejects.toThrow(/nothing was changed/);
+    expect((await w.row(ada)).paidThrough?.getTime()).toBe(due);
+    w.provider.down = false;
+    await engine.extendMember(w.ctx, ...id, 7);
+    expect(w.provider.moved).toEqual([new Date(due + 7 * DAY)]);
+    expect((await w.row(ada)).paidThrough?.getTime()).toBe(due + 7 * DAY);
+    // Telegram fixes the day. Days that would be lost are refused instead of pretended.
+    w.provider.moveNextCharge = undefined;
+    await expect(engine.extendMember(w.ctx, ...id, 7)).rejects.toThrow(/fixed day/);
+    expect((await w.row(ada)).paidThrough?.getTime()).toBe(due + 7 * DAY);
+  });
+
+  it("stops the payments when a paying member gets a free place", async () => {
+    const ada = await w.member("70002");
+    const place = { externalUserId: "70002", kind: "gift" as const, stopRenewal: true };
+    w.provider.down = true;
+    await expect(engine.setExemption(w.ctx, w.creator.id, w.community.id, place)).rejects.toThrow(
+      /nothing was changed/,
+    );
+    expect(await w.row(ada)).toMatchObject({ autoRenew: true, desiredReason: "paid" });
+    w.provider.down = false;
+    await engine.setExemption(w.ctx, w.creator.id, w.community.id, place);
+    await w.drain();
+    expect(w.provider.renewalSet).toEqual([false]);
+    expect(await w.row(ada)).toMatchObject({ autoRenew: false, desiredReason: "exempt", removeAt: null });
+    expect(await w.notes("renewal_off")).toHaveLength(1);
+    const { history } = await engine.getMember(w.ctx, w.creator.id, w.community.id, ada.membershipId);
+    expect(history.map((h) => h.action)).toEqual(expect.arrayContaining(["exempted", "renewal_turned_off"]));
+    await w.wait(70 * DAY, 12 * HOUR);
     expect(w.isInside(ada)).toBe(true);
   });
 
@@ -263,6 +331,25 @@ describe("moving an existing community", () => {
   const csv =
     "Email;Discord ID;Name;Paid until\nold@example.test;80001;Old Friend;2026-05-01\nlate@example.test;80002;Too Late;2026-01-01\n;80003;No Mail;31/05/2026\n";
 
+  it("starts the days to claim when the community opens, not when the list is uploaded", async () => {
+    await w.ctx.db.update(s.communities).set({ status: "setup" });
+    const csv = "email,name,paid_until\nold@example.test,Old,2026-09-01";
+    await engine.startImport(w.ctx, w.creator.id, w.community.id, csv);
+    await w.wait(16 * DAY, 12 * HOUR);
+    const claimEnds = async () => (await w.ctx.db.select().from(s.communities))[0]?.claimEndsAt;
+    const mails = () => w.mailer.sent.filter((x) => x.to === "old@example.test");
+    expect(mails()).toHaveLength(0);
+    expect(await claimEnds()).toBeNull();
+
+    await w.ctx.db.update(s.communities).set({ supportContact: "help@example.test" });
+    const opened = await engine.goLive(w.ctx, w.creator.id, w.community.id);
+    expect(opened).toEqual({ ok: true, problems: [] });
+    expect(await claimEnds()).toEqual(new Date(w.clock.now.getTime() + 14 * DAY));
+    await w.wait(DAY, HOUR);
+    expect(mails()).toHaveLength(1);
+    expect(mails()[0]?.subject).not.toContain("Reminder");
+  });
+
   it("imports, invites, reminds, and gives the claimed time", async () => {
     w.platform.put("80001", "80003");
     expect(await engine.startImport(w.ctx, w.creator.id, w.community.id, csv)).toEqual({
@@ -299,6 +386,21 @@ describe("moving an existing community", () => {
 });
 
 describe("personal data", () => {
+  it("lets a member leave everything and be forgotten, without waiting for the paid time to end", async () => {
+    const ada = await w.member("ada");
+    // Not out yet, so the account is still needed.
+    expect(await engine.leaveAndErase(w.ctx, ada.identity.memberId)).toEqual({ erased: false });
+    await w.drain();
+    expect(w.isInside(ada)).toBe(false);
+    expect(w.provider.ended).toEqual(["sub_ada"]);
+    await engine.sweepErasures(w.ctx);
+    const [person] = await w.ctx.db.select().from(s.members).where(eq(s.members.id, ada.identity.memberId));
+    expect(person).toMatchObject({ name: null, email: null });
+    expect(person?.erasedAt).not.toBeNull();
+    // Nobody writes "the organiser removed you" to somebody who left.
+    expect((await w.notes("removed")).filter((n) => n.channel !== null)).toEqual([]);
+  });
+
   it("can be downloaded and erased, while the payment records stay", async () => {
     const ada = await w.member("ada");
     const data = JSON.stringify(await engine.exportMemberData(w.ctx, ada.identity.memberId));

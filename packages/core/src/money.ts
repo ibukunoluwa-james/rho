@@ -42,13 +42,27 @@ export function formatMoney(amountMinor: number, currency: string, locale = "en"
   }
 }
 
-/** Reads what a person typed ("12", "12.50") without floating point errors. */
+/** What one Star is worth when a bot owner withdraws it: https://telegram.org/tos/bot-developers, 6.2.4. */
+export const STAR_IN_USD = 0.013;
+
+/** Thousands in groups of three: "1,200", "1 200,50", "1.200.000". */
+const GROUPED = /^([1-9]\d{0,2}(?:([,.\s'’])\d{3})(?:\2\d{3})*)(?:([.,])(\d+))?$/;
+const PLAIN = /^(\d{1,12})(?:[.,](\d+))?$/;
+
+/**
+ * Reads what a person typed, without floating point errors. Half the world writes 12,50 and the other
+ * half 12.50. What could mean two amounts, like "1.200", is refused: a wrong guess is a wrong price.
+ */
 export function parseMoney(input: string, currency: string): number | null {
   const exponent = currencyExponent(currency);
-  const match = /^(\d{1,12})(?:\.(\d+))?$/.exec(input.trim().replaceAll(",", ""));
-  if (!match) return null;
-  const fraction = match[2] ?? "";
-  if (fraction.length > exponent) return null;
-  const minor = Number(`${match[1]}${fraction.padEnd(exponent, "0")}`);
+  const text = input.trim();
+  const g = GROUPED.exec(text);
+  const groups = g?.[1]?.split(g[2] ?? "").length ?? 0;
+  // One point before three digits is a decimal point to some. So is one comma where money has three decimals.
+  const unclear = groups === 2 && !g?.[4] && (g?.[2] === "." || (g?.[2] === "," && exponent === 3));
+  const [, whole, fraction = ""] =
+    g && !unclear && g[2] !== g[3] ? [text, (g[1] ?? "").replace(/\D/g, ""), g[4]] : (PLAIN.exec(text) ?? []);
+  if (!whole || (unclear && exponent === 3) || fraction.length > exponent) return null;
+  const minor = Number(`${whole}${fraction.padEnd(exponent, "0")}`);
   return Number.isSafeInteger(minor) ? minor : null;
 }

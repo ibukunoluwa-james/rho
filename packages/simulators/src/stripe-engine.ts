@@ -18,6 +18,10 @@ import {
   type SimSubscription,
   StripeSimError,
 } from "./stripe-objects.ts";
+
+/** A subscription in one of these states gets charged when its period ends. */
+const RENEWS = new Set<string>(["active", "trialing", "past_due"]);
+
 import { addInterval, type SimClock } from "./stripe-paystack-shared.ts";
 
 export const API_VERSION = "2026-12-16.endive";
@@ -175,6 +179,7 @@ export class StripeEngine {
         created: now,
         start_date: now,
         billing_cycle_anchor: now,
+        trial_end: null,
         cancel_at: null,
         cancel_at_period_end: false,
         canceled_at: null,
@@ -336,9 +341,13 @@ export class StripeEngine {
 
   /* --------------------------------------------------------------- invoices */
 
-  #newInvoice(store: AccountStore, sub: SimSubscription, reason: string): SimInvoice {
+  #newInvoice(
+    store: AccountStore,
+    sub: SimSubscription,
+    reason: string,
+    amount = sub.items.data[0]!.price.unit_amount,
+  ): SimInvoice {
     const item = sub.items.data[0]!;
-    const amount = item.price.unit_amount;
     const id = newId("in");
     const invoice: SimInvoice = {
       id,
@@ -527,8 +536,14 @@ export class StripeEngine {
   updateSubscription(
     store: AccountStore,
     sub: SimSubscription,
-    change: { cancelAtPeriodEnd?: boolean; cancelAt?: number | null; metadata?: Metadata },
+    change: {
+      cancelAtPeriodEnd?: boolean;
+      cancelAt?: number | null;
+      trialEnd?: number;
+      metadata?: Metadata;
+    },
   ): SimSubscription {
+    if (change.trialEnd !== undefined) this.#startFreePeriod(store, sub, change.trialEnd);
     if (change.cancelAtPeriodEnd !== undefined || change.cancelAt !== undefined) {
       if (sub.status === "canceled" || sub.status === "incomplete_expired")
         throw invalid("A canceled subscription can only update its cancellation_details and metadata.");
@@ -547,13 +562,31 @@ export class StripeEngine {
     return sub;
   }
 
+  /** Free until `end`, which becomes the new billing day. Stripe notes it with an invoice of nothing. */
+  #startFreePeriod(store: AccountStore, sub: SimSubscription, end: number): void {
+    const now = this.clock.unix();
+    if (sub.status !== "active" && sub.status !== "trialing")
+      throw invalid(`This subscription is ${sub.status}.`);
+    if (end <= now) throw invalid("Invalid timestamp: must be an integer Unix timestamp in the future.");
+    if (end - now > 730 * 86_400)
+      throw invalid("Invalid timestamp: can be no more than two years in the future.");
+    const item = sub.items.data[0]!;
+    Object.assign(sub, { status: "trialing", trial_end: end, billing_cycle_anchor: end });
+    Object.assign(item, { current_period_start: now, current_period_end: end });
+    const note = this.#newInvoice(store, sub, "subscription_update", 0);
+    Object.assign(note, { status: "paid", auto_advance: false });
+    note.status_transitions.finalized_at = now;
+    note.status_transitions.paid_at = now;
+    this.event(store, "invoice.paid", note);
+  }
+
   /**
    * Starts the next period and charges for it. `leaveDraft` stops where Stripe pauses for about an
    * hour, before the new invoice is sent.
    */
   renew(store: AccountStore, sub: SimSubscription, opts: { leaveDraft?: boolean } = {}): SimInvoice | null {
-    if (sub.status !== "active" && sub.status !== "past_due")
-      throw invalid(`This subscription is ${sub.status} and cannot renew.`);
+    if (!RENEWS.has(sub.status)) throw invalid(`This subscription is ${sub.status} and cannot renew.`);
+    if (sub.status === "trialing") sub.status = "active";
     const item = sub.items.data[0]!;
     if (sub.cancel_at !== null && sub.cancel_at <= item.current_period_end) {
       this.cancel(store, sub);
@@ -580,7 +613,7 @@ export class StripeEngine {
       let next: { store: AccountStore; sub: SimSubscription; at: number } | null = null;
       for (const store of this.allStores())
         for (const sub of store.subscriptions.values()) {
-          if (sub.status !== "active" && sub.status !== "past_due") continue;
+          if (!RENEWS.has(sub.status)) continue;
           const at = Math.min(
             sub.items.data[0]!.current_period_end,
             sub.cancel_at ?? Number.POSITIVE_INFINITY,

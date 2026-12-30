@@ -2,13 +2,16 @@ import { DAY } from "@rho/core";
 import { formatDate, type MemberStatusLabel } from "@rho/engine";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { Wrong } from "@/components/form.tsx";
+import { LocalDay } from "@/components/local-time.tsx";
+import { away } from "@/lib/activity.ts";
 
 /** The name of the product, with its Greek letter drawn as an open door. */
 export function Brand({ name, href = "/" }: { name: string; href?: string }) {
   return (
     <Link href={href} className="inline-flex min-h-11 items-center gap-2 text-xl font-bold">
       <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="6" fill="#17233a" />
+        <rect width="32" height="32" rx="6" className="fill-[#17233a] [.night_&]:fill-[#2a3b57]" />
         <path
           d="M11 27V14.5a6 6 0 1 1 6 6h-1.5"
           fill="none"
@@ -43,7 +46,7 @@ export function Day({ at }: { at: Date | null }) {
   );
 }
 
-type Light = "on" | "half" | "off" | "warn";
+type Light = "on" | "half" | "fail" | "off" | "left" | "warn" | "stranger" | "unknown";
 /** A window: lit when somebody is inside, dark when they are out. */
 export function Light({ state }: { state: Light }) {
   return (
@@ -53,9 +56,18 @@ export function Light({ state }: { state: Light }) {
         y="1"
         width="12"
         height="12"
-        className={state === "on" ? "fill-lamp" : state === "warn" ? "fill-stop-wash" : "fill-transparent"}
+        className={
+          state === "on"
+            ? "fill-lamp"
+            : state === "warn"
+              ? "fill-stop-wash"
+              : state === "stranger"
+                ? "fill-stop"
+                : "fill-transparent"
+        }
       />
       {state === "half" && <rect x="1" y="7" width="12" height="6" className="fill-lamp" />}
+      {state === "fail" && <path d="M1 7l6-6h4L1 11zM3 13L13 3v4l-6 6z" className="fill-lamp" />}
       <rect
         x="1"
         y="1"
@@ -63,8 +75,12 @@ export function Light({ state }: { state: Light }) {
         height="12"
         fill="none"
         strokeWidth="1.5"
-        className={state === "warn" ? "stroke-stop" : "stroke-ink"}
+        strokeDasharray={state === "unknown" ? "2.5 2" : undefined}
+        className={
+          state === "warn" || state === "stranger" || state === "fail" ? "stroke-stop" : "stroke-ink"
+        }
       />
+      {state === "left" && <rect x="4.5" y="4.5" width="5" height="5" className="fill-lamp" />}
       {state === "warn" && <path d="M4 4l6 6M10 4l-6 6" className="stroke-stop" strokeWidth="1.5" />}
     </svg>
   );
@@ -73,17 +89,16 @@ export function Light({ state }: { state: Light }) {
 const STATUS: Record<MemberStatusLabel, { label: string; light: Light }> = {
   active: { label: "Active", light: "on" },
   ending: { label: "Ending", light: "half" },
-  payment_failed: { label: "Payment failed", light: "half" },
+  payment_failed: { label: "Payment failed", light: "fail" },
   not_in: { label: "Paid but not in", light: "warn" },
+  left: { label: "Left, still paid", light: "left" },
   removing: { label: "Being removed", light: "warn" },
   removed: { label: "Removed", light: "off" },
   blocked: { label: "Blocked", light: "off" },
   never_paid: { label: "Never paid", light: "off" },
 };
-/** `left`: they paid and were inside, but went away on their own. That is no fault to fix. */
-export function Status({ value, left }: { value: MemberStatusLabel; left?: boolean }) {
-  const s =
-    left && value === "not_in" ? { label: "Left by themselves", light: "off" as const } : STATUS[value];
+export function Status({ value }: { value: MemberStatusLabel }) {
+  const s = STATUS[value];
   return (
     <span className="inline-flex items-center gap-2 whitespace-nowrap font-medium" data-status={value}>
       <Light state={s.light} />
@@ -118,6 +133,26 @@ export function Section({
       {lead && <p className="mt-1 max-w-2xl text-soft">{lead}</p>}
       <div className="mt-4">{children}</div>
     </section>
+  );
+}
+
+/** An action somebody needs now and then. Open from the start when its answer is on the page. */
+export function Fold({
+  title,
+  open,
+  children,
+  testId,
+}: {
+  title: string;
+  open?: boolean;
+  children: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <details className="fold" open={open} data-testid={testId}>
+      <summary>{title}</summary>
+      <div className="pb-6 pt-1">{children}</div>
+    </details>
   );
 }
 
@@ -172,6 +207,7 @@ export function Field({ label, name, hint, children, scope = "f" }: FieldProps) 
         {label}
       </label>
       {children({ id, describedBy: hint ? hintId : undefined })}
+      <Wrong name={name} />
       {hint && (
         <p id={hintId} className="mt-1 text-[0.9375rem] text-soft">
           {hint}
@@ -185,51 +221,83 @@ export function Field({ label, name, hint, children, scope = "f" }: FieldProps) 
  * One membership drawn as time: a lit line for what is paid, a mark for today, and the moment the
  * light goes out. All positions are attributes, because the page allows no inline styles.
  */
-export function PaidTimeLine({ from, until, now }: { from: Date; until: Date | null; now: Date }) {
+export function PaidTimeLine({
+  from,
+  until,
+  now,
+  renews,
+  local,
+}: {
+  from: Date;
+  until: Date | null;
+  now: Date;
+  /** More time is bought at `until`, so nothing ends there. */
+  renews?: boolean;
+  /** For members: days on the clock of their own device. Creators see UTC, like everywhere else. */
+  local?: boolean;
+}) {
+  const day = (at: Date) =>
+    local ? (
+      <LocalDay at={at} />
+    ) : (
+      <>
+        <Day at={at} /> (UTC)
+      </>
+    );
   const start = Math.min(from.getTime(), now.getTime()) - DAY;
   const end =
     Math.max((until ?? new Date(now.getTime() + 30 * DAY)).getTime(), now.getTime() + 2 * DAY) + DAY;
   const x = (t: number) => Math.round(((t - start) / (end - start)) * 1000);
   const [a, b, today] = [x(from.getTime()), until ? x(until.getTime()) : 1000, x(now.getTime())];
   return (
-    <svg
-      viewBox="0 0 1000 40"
-      preserveAspectRatio="none"
-      className="h-10 w-full"
-      role="img"
-      aria-label={
-        until
-          ? `Paid time from ${formatDate(from)} to ${formatDate(until)}`
-          : `Free place from ${formatDate(from)}, with no end date`
-      }
-    >
-      <line
-        x1="0"
-        x2="1000"
-        y1="20"
-        y2="20"
-        className="stroke-line"
-        strokeWidth="2"
-        vectorEffect="non-scaling-stroke"
-      />
-      <rect
-        x={a}
-        y="12"
-        width={Math.max(6, b - a)}
-        height="16"
-        className="fill-lamp stroke-ink"
-        strokeWidth="1.5"
-        vectorEffect="non-scaling-stroke"
-      />
-      <line
-        x1={today}
-        x2={today}
-        y1="2"
-        y2="38"
-        className="stroke-ink"
-        strokeWidth="3"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
+    <div>
+      <svg
+        viewBox="0 0 1000 40"
+        preserveAspectRatio="none"
+        className="h-10 w-full"
+        // The dates stand in the line below, on the right clock.
+        aria-hidden="true"
+      >
+        <line
+          x1="0"
+          x2="1000"
+          y1="20"
+          y2="20"
+          className="stroke-line"
+          strokeWidth="2"
+          vectorEffect="non-scaling-stroke"
+        />
+        <rect
+          x={a}
+          y="12"
+          width={Math.max(6, b - a)}
+          height="16"
+          className="fill-lamp stroke-ink"
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1={today}
+          x2={today}
+          y1="2"
+          y2="38"
+          className="stroke-ink"
+          strokeWidth="3"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      <p className="mt-1 flex flex-wrap justify-between gap-x-6 text-[0.9375rem]">
+        <span className="text-soft">Since {day(from)}</span>
+        <span>
+          {until ? (
+            <>
+              {renews ? "Renews" : "Ends"} <strong>{away(until, now)}</strong>, on {day(until)}
+            </>
+          ) : (
+            "No end date"
+          )}
+        </span>
+      </p>
+    </div>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
+import { formatMoney, parseMoney, STAR_IN_USD } from "@rho/core";
 import { useCallback, useId, useState } from "react";
-import { ActionForm, type FormAction, Submit } from "@/components/form.tsx";
+import { ActionForm, type FormAction, Submit, Wrong } from "@/components/form.tsx";
 import type { ActionResult } from "@/lib/action-result.ts";
 
 export interface PlanDefaults {
@@ -58,10 +59,17 @@ export function PlanForm({ action, communityId, stars, currencies, defaultCurren
       if (!result.ok || plan) return;
       setKind("renewing");
       setPeriod("1-month");
+      setPrice("");
+      setDays("");
+      setCurrency(defaultCurrency);
     },
-    [plan],
+    [plan, defaultCurrency],
   );
   const fixedByTelegram = stars && kind === "renewing";
+  const [price, setPrice] = useState(plan?.price ?? "");
+  const [currency, setCurrency] = useState(plan?.currency ?? defaultCurrency);
+  const [days, setDays] = useState(String(plan?.days ?? ""));
+  const amount = parseMoney(price, stars ? "XTR" : currency);
   return (
     <ActionForm
       action={action}
@@ -85,6 +93,7 @@ export function PlanForm({ action, communityId, stars, currencies, defaultCurren
           className="field"
           data-testid="plan-name"
         />
+        <Wrong name="name" />
       </div>
       <fieldset>
         <legend className="mb-1 font-semibold">How is it paid?</legend>
@@ -154,10 +163,12 @@ export function PlanForm({ action, communityId, stars, currencies, defaultCurren
               min={1}
               max={730}
               required
-              defaultValue={plan?.days}
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
               className="field"
               data-testid="plan-days"
             />
+            <Wrong name="days" />
           </div>
         )}
       </div>
@@ -171,12 +182,15 @@ export function PlanForm({ action, communityId, stars, currencies, defaultCurren
             name="price"
             inputMode={stars ? "numeric" : "decimal"}
             required
-            defaultValue={plan?.price}
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            aria-describedby={`${uid}-pays`}
             placeholder={stars ? "500" : "12.50"}
             className="field"
             data-testid="plan-price"
             autoComplete="off"
           />
+          <Wrong name="price" />
         </div>
         {!stars && (
           <div>
@@ -186,7 +200,8 @@ export function PlanForm({ action, communityId, stars, currencies, defaultCurren
             <select
               id={`${uid}-currency`}
               name="currency"
-              defaultValue={plan?.currency ?? defaultCurrency}
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
               className="field"
               data-testid="plan-currency"
             >
@@ -198,6 +213,30 @@ export function PlanForm({ action, communityId, stars, currencies, defaultCurren
             </select>
           </div>
         )}
+        {/* What they typed, read back. A comma or a zero too many shows here, before anybody pays it. */}
+        <p id={`${uid}-pays`} className="-mt-2 sm:col-span-2" data-testid="plan-preview">
+          {!price.trim() ? (
+            <span className="text-soft">You see here what members pay.</span>
+          ) : amount ? (
+            <>
+              Members pay <strong>{formatMoney(amount, stars ? "XTR" : currency)}</strong>{" "}
+              {fixedByTelegram
+                ? "every 30 days"
+                : period === "custom"
+                  ? `once, for ${days || "…"} days`
+                  : kind === "renewing"
+                    ? options.find(([key]) => key === period)?.[1].toLowerCase()
+                    : `once, for ${options.find(([key]) => key === period)?.[1]}`}
+              .
+              {stars &&
+                ` That is worth about ${formatMoney(Math.round(amount * STAR_IN_USD * 100), "USD")} to you.`}
+            </>
+          ) : (
+            <span className="text-soft">
+              {stars ? "Write a whole number, like 500." : "Write it like 12 or 12.50."}
+            </span>
+          )}
+        </p>
       </div>
       <div>
         <label htmlFor={`${uid}-description`} className="mb-1 block font-semibold">

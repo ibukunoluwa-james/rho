@@ -19,7 +19,7 @@ import {
   startStripeSimulator,
   startTelegramSimulator,
 } from "@rho/simulators";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { devDatabaseUrl, ensureDatabase, startPg } from "./pg.ts";
 import { onStop, ROOT, run, runToEnd, waitForUrl } from "./processes.ts";
 
@@ -44,14 +44,18 @@ const quiet = process.argv.includes("--test");
 console.log("Preparing the demo database…");
 await startPg();
 // This database belongs to the demo. The stand-ins forget everything when they stop, so it starts empty too.
-await admin("drop database if exists rho_demo with (force)");
-await ensureDatabase("rho_demo");
-const databaseUrl = devDatabaseUrl("rho_demo");
+// One for each port: two demos on one database would wipe each other and take each other's jobs.
+const DATABASE = `rho_demo_${base}`;
+await admin(`drop database if exists ${DATABASE} with (force)`);
+await ensureDatabase(DATABASE);
+const databaseUrl = devDatabaseUrl(DATABASE);
 await runMigrations(databaseUrl);
 
 /* ------------------------------------------------------------ stand-ins */
 
-let offset = 0;
+/** The example community opened this many days ago, so there is something to look at. */
+const OPENED = 38;
+let offset = -OPENED * DAY;
 const now = () => new Date(Date.now() + offset);
 const WEBHOOK_SECRET = "whsec_demo";
 const accountIds = new Map<string, string>();
@@ -94,10 +98,9 @@ const env: Record<string, string> = {
   DATABASE_URL: databaseUrl,
   DEMO_MODE: "true",
   LOG_LEVEL: "warn",
-  // Long enough that jumping ahead does not close the example communities.
-  TRIAL_DAYS: "365",
   ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
   SUPPORT_EMAIL: "support@demo.test",
+  OPERATOR_NAME: "the Rho demo",
   OPERATOR_EMAIL: "operator@demo.test",
   STRIPE_SECRET_KEY: "sk_test_demo",
   STRIPE_CONNECT_WEBHOOK_SECRET: WEBHOOK_SECRET,
@@ -123,7 +126,7 @@ const env: Record<string, string> = {
 const web = join(ROOT, "apps/web");
 const next = join(ROOT, "node_modules/next/dist/bin/next");
 const standalone = join(web, ".next/standalone/apps/web");
-if (isDev) run("web", [next, "dev", "-p", String(PORT.web)], { cwd: web, env });
+if (isDev) run("web", [next, "dev", "-H", "localhost", "-p", String(PORT.web)], { cwd: web, env });
 else {
   if (!isBuildFresh()) {
     console.log("Building the web app. This takes a minute or two, and only happens after a change…");
@@ -162,6 +165,7 @@ const runtime = await engine.createRuntime({
   poolSize: 6,
 });
 const { ctx } = runtime;
+await saveClock();
 await waitForUrl(`${APP}/api/health`);
 run("worker", ["--import", "tsx", "apps/worker/src/main.ts"], { env });
 const example = await makeExample();
@@ -177,6 +181,11 @@ async function until(what: string, check: () => Promise<boolean> | boolean): Pro
 async function makeExample() {
   console.log("Creating an example creator with two communities…");
   const creator = await engine.findOrCreateCreator(ctx, "creator@demo.test", "Demo Creator");
+  // Long enough that jumping ahead does not close the example communities.
+  await ctx.db
+    .update(s.creators)
+    .set({ trialEndsAt: new Date(now().getTime() + 365 * DAY) })
+    .where(eq(s.creators.id, creator.id));
 
   /* Discord, paid through Stripe */
   const d = await engine.createCommunity(ctx, creator.id, {
@@ -221,8 +230,7 @@ async function makeExample() {
   });
   await engine.goLive(ctx, creator.id, d.id);
 
-  const people = ["amara", "bruno", "chen", "dalia", "emeka", "freya"];
-  for (const [i, name] of people.entries()) {
+  const arrive = async (name: string, country: string, plan: { id: string }) => {
     const user = discord.controls.createUser({
       username: name,
       displayName: name[0]?.toUpperCase() + name.slice(1),
@@ -246,21 +254,72 @@ async function makeExample() {
     });
     const out = await engine.startCheckout(ctx, {
       communityId: d.id,
-      planId: i % 3 === 2 ? pass.id : monthly.id,
+      planId: plan.id,
       identityId: identity.id,
-      details: {
-        name: user.displayName,
-        email: `${name}@demo.test`,
-        country: ["NG", "BR", "SG", "EG", "NG", "SE"][i],
-      },
+      details: { name: user.displayName, email: `${name}@demo.test`, country },
       agreed: true,
       successUrl: `${APP}/join/${d.slug}/status`,
       cancelUrl: `${APP}/join/${d.slug}`,
     });
-    if (out.ok) await stripe.completeCheckout(out.url);
+    if (!out.ok) throw new Error(`The demo could not be prepared: ${name} could not pay.`);
+    return stripe.completeCheckout(out.url);
+  };
+
+  // Five weeks of a community. The worker takes part, so everything below really happened.
+  const target = now().getTime() + OPENED * DAY;
+  const reach = async (daysAgo: number) => {
+    const ms = target - daysAgo * DAY - now().getTime();
+    // First in, then a jump: their Discord sign-in does not last a week.
+    await settled();
+    await jump(ms);
+    await settled(now());
+  };
+  const monthAgo = new Date(target);
+  monthAgo.setUTCMonth(monthAgo.getUTCMonth() - 1);
+  const oneMonth = (target - monthAgo.getTime()) / DAY;
+
+  await arrive("amara", "NG", monthly);
+  await arrive("bruno", "BR", monthly);
+  await arrive("chen", "SG", pass);
+  const dalia = await arrive("dalia", "EG", monthly);
+  await arrive("emeka", "NG", monthly);
+  await stripe.cancel(String(dalia.subscription), { atPeriodEnd: true });
+  // Renews six hours before "now", with a card that no longer works.
+  await reach(oneMonth + 0.25);
+  const freya = await arrive("freya", "SE", monthly);
+  await stripe.setCard(String(freya.customer), "fails");
+  await arrive("goran", "HR", monthly);
+  await arrive("hana", "JP", pass);
+  await reach(oneMonth - 5);
+  for (const [name, country] of [
+    ["imani", "KE"],
+    ["jonas", "DE"],
+  ] as const) {
+    const session = await arrive(name, country, monthly);
+    await stripe.cancel(String(session.subscription), { atPeriodEnd: true });
   }
+  await arrive("kofi", "GH", monthly);
+  await arrive("lucia", "ES", monthly);
+  await reach(18);
+  await arrive("mateo", "MX", monthly);
+  await arrive("nadia", "MA", pass);
+  await arrive("olu", "NG", monthly);
+  const petra = await arrive("petra", "CZ", pass);
+  await reach(11);
+  await stripe.refund(String(petra.payment_intent));
+  await arrive("quang", "VN", monthly);
+  await arrive("rosa", "PT", monthly);
+  await arrive("samir", "IN", monthly);
+  await reach(4);
+  await arrive("tove", "NO", pass);
+  await arrive("umar", "PK", monthly);
+  await arrive("vera", "UA", monthly);
+  await reach(0.1);
+  await arrive("wanjiru", "KE", monthly);
+  await reach(0);
   // Two people who never paid, for the member check to find.
   for (const name of ["old_friend", "sneaky_sam"]) discord.controls.addMemberByName(guild.id, name);
+  await engine.requestGapCheck(ctx, creator.id, d.id);
 
   /* Telegram, paid in Stars */
   const t = await engine.createCommunity(ctx, creator.id, {
@@ -327,6 +386,20 @@ async function makeExample() {
   };
 }
 
+/** Waits until everybody is where they belong, and until the worker has looked for due work since a time. */
+async function settled(since = new Date(0)): Promise<void> {
+  const open = async () => {
+    const { rows } = await ctx.db.execute<{ busy: boolean }>(sql`select
+      exists (select 1 from provider_events where processed_at is null)
+      or exists (select 1 from memberships where desired <> actual and access_error_code is null)
+      or not exists (select 1 from heartbeats where name = 'task:access' and at >= ${since.toISOString()}::timestamptz)
+      as busy`);
+    return rows[0]?.busy === true;
+  };
+  await stripe.flush();
+  await until("the worker is done", async () => !(await open()));
+}
+
 /* --------------------------------------------------------- control page */
 
 /** The outside world moves first, then our own clock, so renewals happen before anybody looks for them. */
@@ -337,6 +410,10 @@ async function jump(ms: number): Promise<void> {
   await telegram.controls.settled();
   paystack.advance(to);
   offset += ms;
+  await saveClock();
+}
+
+async function saveClock(): Promise<void> {
   const row = { at: new Date(), detail: { offsetMs: offset } };
   await ctx.db
     .insert(s.heartbeats)
@@ -370,21 +447,33 @@ const actions: Record<string, () => Promise<unknown> | unknown> = {
   },
 };
 
+const STYLE = `:root{color-scheme:light dark;--wall:#eaeff4;--room:#fff;--ink:#17233a;--soft:#4b5a70;--line:#c9d3de;--edge:#76859a;--link:#1b4f91}
+@media(prefers-color-scheme:dark){:root{--wall:#111a26;--room:#1a2533;--ink:#e9eef5;--soft:#a9b6c7;--line:#344357;--edge:#7f90a6;--link:#9cc5f5}}
+*{box-sizing:border-box}body{font:1.0625rem/1.5 system-ui,sans-serif;margin:0;background:var(--wall);color:var(--ink)}
+header{background:#17233a;color:#f1f5fa;padding:2.5rem 1rem 2rem}header>*,main{max-width:60rem;margin-inline:auto}h1{font-size:2rem;margin-block:0 .5rem}header p{margin-block:.25rem}
+time{color:#ffd23f;font-weight:700}main{padding:2rem 1rem 4rem;display:grid;gap:2.5rem 3rem}@media(min-width:52rem){main{grid-template-columns:3fr 2fr}}
+h2{font-size:1.25rem;margin:0 0 .75rem}ul{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}li{border-bottom:1px solid var(--line);padding:.9rem 0}li p{margin:.15rem 0 0;color:var(--soft)}section+section{margin-top:2.5rem}
+a,.as-link{color:var(--link);font-weight:700;text-underline-offset:.2em}form{display:inline}.row{display:flex;flex-wrap:wrap;gap:.5rem}
+button{font:inherit;font-weight:600;color:var(--ink);background:var(--room);border:1px solid var(--edge);border-radius:.375rem;min-height:2.75rem;padding:.4rem 1rem;cursor:pointer;text-align:left}button:hover{border-color:var(--ink)}
+button.as-link{color:var(--link);background:none;border:0;padding:0;min-height:0;text-decoration:underline}:focus-visible{outline:3px solid var(--link);outline-offset:2px}body[data-busy]{cursor:progress}body[data-busy] button{opacity:.6}`;
+
 const page =
   () => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rho demo</title>
-<style>body{font:16px/1.5 system-ui;max-width:44rem;margin:2rem auto;padding:0 1rem;color-scheme:light dark}h2{font-size:1.1rem;margin:2rem 0 .5rem}li{margin:.4rem 0}form{display:inline}button{font:inherit;padding:.45rem .8rem;margin:0 .4rem .4rem 0;cursor:pointer}</style>
-<h1>Rho demo</h1><p>Everything here runs on this computer. Discord, Telegram, Stripe and Paystack are stand-ins, and no real money moves.</p>
-<p>The time in the demo is <strong data-testid="demo-time">${now().toUTCString()}</strong>.</p>
-<h2>Try it</h2><ol>
-<li><a href="${APP}/join/${example.discordSlug}">Join Night Runners on Discord</a> as a new member. Pick or create any person when Discord asks.</li>
-<li><a href="${at(PORT.discord)}/_sim">Look at the Discord server</a> to see who is inside.</li>
-<li><a href="${example.telegramLink}">Join Chess Club on Telegram</a>. Create a person first, then talk to the bot.</li>
-<li><form method="post" action="/login"><button data-testid="open-dashboard">Open the creator's dashboard</button></form></li>
-<li><a href="${APP}/dev/mail">Read the messages</a> that would have been emailed.</li></ol>
-<h2>Move time forward</h2>${button("hour", "1 hour")}${button("day", "1 day")}${button("week", "1 week")}${button("month", "31 days")}
-<p>Renewals, reminders and removals follow within a few seconds.</p>
-<h2>Make something go wrong</h2>${button("fail-cards", "All saved cards fail from now on")}${button("stranger", "Somebody joins the Discord server without paying")}
-${button("discord-down", `Turn Discord ${down.discord ? "back on" : "off"}`)}${button("telegram-down", `Turn Telegram ${down.telegram ? "back on" : "off"}`)}${button("stripe-down", `Turn Stripe ${down.stripe ? "back on" : "off"}`)}</html>`;
+<style>${STYLE}</style>
+<header><h1>Rho demo</h1><p>Everything here runs on this computer. Discord, Telegram, Stripe and Paystack are stand-ins, and no real money moves.</p>
+<p>In the demo it is <time data-testid="demo-time">${engine.formatDate(now())}</time>.</p></header>
+<main><div><section><h2>Look around</h2><ul>
+<li><form method="post" action="/login"><button class="as-link" data-testid="open-dashboard">Open the creator's dashboard</button></form><p>Two communities. Night Runners has been open for five weeks.</p></li>
+<li><a href="${APP}/join/${example.discordSlug}">Join Night Runners on Discord</a><p>Pay as a new member. Create any person when Discord asks.</p></li>
+<li><a href="${example.telegramLink}">Join Chess Club on Telegram</a><p>Create a person first, then talk to the bot.</p></li>
+<li><a href="${at(PORT.discord)}/_sim">Look at the Discord server</a><p>Who is really inside.</p></li>
+<li><a href="${APP}/dev/mail">Read the messages</a><p>Everything that would have been emailed.</p></li>
+<li><a href="${APP}">Open the front page</a><p>What a new creator sees first.</p></li></ul></section></div>
+<div><section><h2>Move time forward</h2><div class="row">${button("hour", "1 hour")}${button("day", "1 day")}${button("week", "1 week")}${button("month", "31 days")}</div>
+<p>Renewals, reminders and removals follow within a few seconds.</p></section>
+<section><h2>Make something go wrong</h2><div class="row">${button("fail-cards", "All saved cards fail from now on")}${button("stranger", "Somebody joins the Discord server without paying")}
+${button("discord-down", `Turn Discord ${down.discord ? "back on" : "off"}`)}${button("telegram-down", `Turn Telegram ${down.telegram ? "back on" : "off"}`)}${button("stripe-down", `Turn Stripe ${down.stripe ? "back on" : "off"}`)}</div></section></div></main>
+<script>addEventListener("submit",()=>{document.body.dataset.busy=""})</script></html>`;
 const button = (action: string, label: string) =>
   `<form method="post" action="/do/${action}"><button data-testid="do-${action}">${label}</button></form>`;
 

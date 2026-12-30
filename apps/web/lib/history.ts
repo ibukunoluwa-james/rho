@@ -67,7 +67,7 @@ export function describeHistory(e: {
     case "check_approved":
       return `You approved a member check: ${people(number(detail.remove))} to remove, ${people(number(detail.keep))} kept.`;
     case "exempted":
-      return "You let an account stay without paying.";
+      return reason === "gift" ? "You gave them a free place." : "You let an account stay without paying.";
     case "exemption_removed":
       return "You ended a free place.";
     case "extended":
@@ -98,6 +98,8 @@ export function describeHistory(e: {
       return `Could not be removed.${typeof detail.message === "string" ? ` ${detail.message}` : ""}`;
     case "removal_waiting":
       return "Removal is waiting, because the payment provider has not confirmed that the time is over.";
+    case "left_for_good":
+      return "Left, and asked us to delete their data.";
     case "left_by_choice":
       return "Left again after being put back, so we stopped adding them.";
     case "task_opened":

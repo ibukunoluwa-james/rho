@@ -9,6 +9,7 @@ import {
   type MemberMessageKind,
   memberMessage,
   type Rendered,
+  timeLeft,
   toEmail,
 } from "./messages.ts";
 import {
@@ -143,6 +144,13 @@ export function memberFacts(ctx: Ctx, m: MembershipRow, c: CommunityRow, member:
     paidThrough: m.paidThrough,
     renews: m.autoRenew,
     removeAt: m.removeAt,
+    left: timeLeft(m.removeAt, ctx.now()),
+    canResume:
+      m.planKind === "renewing" &&
+      !m.autoRenew &&
+      !m.billingEndRequestedAt &&
+      m.paidThrough !== null &&
+      m.paidThrough > ctx.now(),
     desiredReason: m.desiredReason,
     joinUrl: m.joinUrl,
     statusUrl: `${app}/join/${c.slug}/status`,
@@ -162,7 +170,8 @@ async function sendToMember(ctx: Ctx, n: NotificationRow): Promise<string | null
     .innerJoin(s.members, eq(s.members.id, s.memberships.memberId))
     .innerJoin(s.identities, eq(s.identities.id, s.memberships.identityId))
     .where(eq(s.memberships.id, n.membershipId));
-  if (!row || row.member.erasedAt) return null;
+  // Somebody who left and asked us to forget them hears nothing more.
+  if (!row || row.member.erasedAt || row.member.eraseRequestedAt) return null;
   const kind = n.kind as MemberMessageKind;
   if (!stillTrue(kind, row.m)) return null;
 
@@ -173,7 +182,14 @@ async function sendToMember(ctx: Ctx, n: NotificationRow): Promise<string | null
     if (back) Object.assign(facts, { statusUrl: back, rejoinUrl: back, updateUrl: null });
   }
   const message = memberMessage(kind, facts);
-  if (await sendOnPlatform(ctx, row.c, row.identity, message)) return row.c.platform;
+  if (await sendOnPlatform(ctx, row.c, row.identity, message)) {
+    // The status page says "we email you when you are in". A private message alone is easy to miss.
+    if (kind === "joined" && row.member.email && ctx.mailer.configured)
+      await ctx.mailer
+        .send({ to: row.member.email, ...toEmail(message, ctx.config.APP_NAME) })
+        .catch((err) => ctx.log.warn({ err: errorText(err) }, "Could not email a welcome"));
+    return row.c.platform;
+  }
   if (row.member.email && ctx.mailer.configured) {
     await ctx.mailer.send({ to: row.member.email, ...toEmail(message, ctx.config.APP_NAME) });
     return "email";

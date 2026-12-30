@@ -1,5 +1,6 @@
-import { creatorMayAddMembers } from "@rho/engine";
+import { creatorMayAddMembers, platformFee } from "@rho/engine";
 import { dailySummaryAction, startBillingAction } from "@/app/dashboard/actions.ts";
+import { signOutCreator } from "@/app/login/actions.ts";
 import { ActionForm, Submit } from "@/components/form.tsx";
 import { PaymentAccounts } from "@/components/payment-accounts.tsx";
 import { Notice, PageTitle, Section, When } from "@/components/ui.tsx";
@@ -18,6 +19,7 @@ export default async function Account({
   const ctx = await getCtx();
   const q = await searchParams;
   const now = ctx.now();
+  const fee = await platformFee(ctx);
   const trialLeft = creator.trialEndsAt !== null && creator.trialEndsAt > now;
   const subscribed = creator.billingStatus === "active" || creator.billingStatus === "past_due";
   return (
@@ -51,6 +53,12 @@ export default async function Account({
                   "Your free trial is over."
                 ))}
             </p>
+            {fee && (
+              <p className="mt-2" data-testid="fee-price">
+                {subscribed ? "It costs" : "After the trial it costs"} <strong>{fee} a month</strong>, however
+                many members you have. The fees of Stripe or Paystack for each payment are separate.
+              </p>
+            )}
             {!creatorMayAddMembers(ctx, creator) && (
               <p className="mt-2 font-semibold text-stop">
                 New people cannot join until you subscribe. Your members keep their access, and removals keep
@@ -101,6 +109,12 @@ export default async function Account({
           </Submit>
         </ActionForm>
       </Section>
+
+      <form action={signOutCreator} className="mt-10 border-t border-line pt-6">
+        <button type="submit" className="btn btn-plain" data-testid="account-sign-out">
+          Sign out
+        </button>
+      </form>
     </>
   );
 }

@@ -8,6 +8,7 @@ import { type Ctx, errorText } from "./context.ts";
 import { sweepEvents } from "./events.ts";
 import { sendClaimEmails } from "./imports.ts";
 import { resendStuckNotifications } from "./notify.ts";
+import { sweepErasures } from "./privacy.ts";
 import { cleanUp, sendDailySummaries, sendReminders, sendTaskLists } from "./reminders.ts";
 import { collectDueRenewals, sweepBillingEnds } from "./renewals.ts";
 
@@ -25,6 +26,7 @@ export const TIMETABLE: readonly TimedTask[] = [
   { name: "access", every: MINUTE, run: (ctx) => sweepAccess(ctx) },
   { name: "renewals", every: MINUTE, run: (ctx) => collectDueRenewals(ctx) },
   { name: "billing-ends", every: MINUTE, run: sweepBillingEnds },
+  { name: "erasures", every: MINUTE, run: sweepErasures },
   { name: "events", every: MINUTE, run: sweepEvents },
   { name: "messages", every: MINUTE, run: resendStuckNotifications },
   { name: "reminders", every: 5 * MINUTE, run: sendReminders },

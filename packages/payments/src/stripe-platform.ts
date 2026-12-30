@@ -57,6 +57,14 @@ export class StripePlatformBilling {
     this.#now = opts.now ?? (() => new Date());
   }
 
+  /** What creators pay each month. Null when the price is not a plain monthly amount. */
+  async getMonthlyPrice(): Promise<{ amountMinor: number; currency: string } | null> {
+    const price = await guard(() => this.#stripe.prices.retrieve(this.#priceId));
+    const { interval, interval_count } = price.recurring ?? {};
+    if (price.unit_amount === null || interval !== "month" || interval_count !== 1) return null;
+    return { amountMinor: price.unit_amount, currency: price.currency.toUpperCase() };
+  }
+
   async createCheckout(input: {
     creatorId: string;
     email: string;

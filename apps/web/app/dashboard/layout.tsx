@@ -18,7 +18,8 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       <NavLink href="/dashboard/account" testId="nav-account">
         Account
       </NavLink>
-      <form action={signOutCreator}>
+      {/* The smallest phones find it on the account page. */}
+      <form action={signOutCreator} className="max-[24rem]:hidden">
         <button
           type="submit"
           className="min-h-11 whitespace-nowrap px-2 font-semibold sm:px-3 hover:underline"

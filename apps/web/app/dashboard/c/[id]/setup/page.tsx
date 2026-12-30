@@ -1,7 +1,9 @@
+import { formatMoney, STAR_IN_USD, TemporaryError } from "@rho/core";
 import {
   type CommunityRow,
   type CreatorRow,
   type Ctx,
+  canCheckPhones,
   getCommunityBot,
   getSetup,
   HEALTH_WARNINGS,
@@ -47,21 +49,40 @@ export default async function Setup({ params, searchParams }: Props) {
     readNote(first(q.note)),
     joinLink(ctx, c),
   ]);
+  const next = steps.find((s) => !s.done);
   const body: Record<SetupStep["key"], ReactNode> = {
     connect: <Connect ctx={ctx} creator={creator} c={c} />,
     health: <Health ctx={ctx} creator={creator} c={c} />,
     payments:
       c.platform === "telegram" ? (
-        <p>
-          Members pay with Telegram Stars, inside your bot. This is ready as soon as your bot is connected.
-        </p>
+        <p>Your bot is connected, but it cannot take Stars yet. Please check its rights again above.</p>
       ) : (
         <PaymentAccounts ctx={ctx} creatorId={creator.id} community={c} />
       ),
     plan: (
-      <Link className="btn btn-plain" href={`/dashboard/c/${c.id}/plans`} data-testid="setup-plans">
-        {steps.find((s) => s.key === "plan")?.done ? "See plans" : "Add a plan"}
-      </Link>
+      <>
+        {c.platform === "telegram" && (
+          <div className="mb-4 max-w-xl space-y-3" data-testid="stars-money">
+            <p>Members pay with Telegram Stars, inside your bot. There is no payment account to connect.</p>
+            <p>
+              You turn Stars into money yourself, through Telegram’s partner Fragment. You need at least 1,000
+              Stars, and new Stars can take up to 21 days before you can use them. Telegram pays about{" "}
+              {formatMoney(1000 * STAR_IN_USD * 100, "USD")} for 1,000 Stars, and it can change that.{" "}
+              <a
+                className="link"
+                href="https://telegram.org/tos/bot-developers"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Telegram’s terms
+              </a>
+            </p>
+          </div>
+        )}
+        <Link className="btn btn-plain" href={`/dashboard/c/${c.id}/plans`} data-testid="setup-plans">
+          {steps.find((s) => s.key === "plan")?.done ? "See plans" : "Add a plan"}
+        </Link>
+      </>
     ),
     support: (
       <ActionForm action={saveSupportAction} values={{ community: c.id }} className="max-w-md space-y-4">
@@ -158,18 +179,32 @@ export default async function Setup({ params, searchParams }: Props) {
                 ? `Open the community, and people can join with your link.${c.platform === "whatsapp" ? "" : " Your first member check runs right after. It only makes a list and removes nobody."}`
                 : "When all steps are done, you can open the community."}
             </p>
-            <ActionForm action={goLiveAction} values={{ community: c.id }} className="mt-4">
-              <Submit tone={ready ? "main" : "plain"} busy="Checking everything…" testId="go-live">
-                Open the community
-              </Submit>
-            </ActionForm>
+            {ready ? (
+              <ActionForm action={goLiveAction} values={{ community: c.id }} className="mt-4">
+                <Submit busy="Checking everything…" testId="go-live">
+                  Open the community
+                </Submit>
+              </ActionForm>
+            ) : (
+              next && (
+                <a className="btn btn-main mt-4" href={`#step-${next.key}`} data-testid="next-step">
+                  Next: {next.title.charAt(0).toLowerCase() + next.title.slice(1)}
+                </a>
+              )
+            )}
           </>
         )}
       </div>
 
       <ol className="mt-8 max-w-3xl divide-y divide-line border-y border-line">
         {steps.map((step) => (
-          <li key={step.key} className="py-6" data-testid={`step-${step.key}`} data-done={step.done}>
+          <li
+            key={step.key}
+            id={`step-${step.key}`}
+            className="scroll-mt-4 py-6"
+            data-testid={`step-${step.key}`}
+            data-done={step.done}
+          >
             <h2 className="flex items-center gap-3 text-xl font-bold">
               <Light state={step.done ? "on" : "off"} />
               {step.title}
@@ -338,7 +373,14 @@ async function Connect({ ctx, creator, c }: { ctx: Ctx; creator: CreatorRow; c: 
 async function Health({ ctx, creator, c }: { ctx: Ctx; creator: CreatorRow; c: CommunityRow }) {
   if (!c.externalId) return <p className="text-soft">Comes after the first step.</p>;
   const isKick = c.platform === "discord" && c.removalStyle === "kick";
-  const invites = isKick ? await listOpenInvites(ctx, creator.id, c.id) : null;
+  let silent = false;
+  const invites = isKick
+    ? await listOpenInvites(ctx, creator.id, c.id).catch((err) => {
+        if (!(err instanceof TemporaryError)) throw err;
+        silent = true;
+        return null;
+      })
+    : null;
   const real = c.healthProblems.filter((p) => !HEALTH_WARNINGS.has(p.code));
   // The list below, or the advice to do it by hand, already covers open invites.
   const hints = c.healthProblems.filter(
@@ -354,7 +396,9 @@ async function Health({ ctx, creator, c }: { ctx: Ctx; creator: CreatorRow; c: C
       {real.length === 0 && (
         <p>
           {c.platform === "whatsapp"
-            ? "WhatsApp has no bot in your group, so there are no rights to check."
+            ? canCheckPhones(ctx)
+              ? "They send us a ready-made message from their own WhatsApp. That way nobody joins with somebody else’s number."
+              : "Nobody can join yet. This service has no WhatsApp Business number, which only the people who run it can connect. Please ask them."
             : `The bot can do everything it needs in your ${PLACE_NAME[c.platform]}.`}
         </p>
       )}
@@ -364,7 +408,13 @@ async function Health({ ctx, creator, c }: { ctx: Ctx; creator: CreatorRow; c: C
         </Notice>
       ))}
 
-      {isKick && invites === null && (
+      {silent && (
+        <Notice title="Discord is not answering right now" testId="invites-silent">
+          So we cannot show your open invite links. Everything else on this page works. Look again in a few
+          minutes.
+        </Notice>
+      )}
+      {isKick && invites === null && !silent && (
         <Notice title="Close your open invite links" testId="invites-by-hand">
           Anybody with an old invite link can come in without paying. In Discord, open Server Settings, then
           Invites, and delete them all. The bot does not need any of them.

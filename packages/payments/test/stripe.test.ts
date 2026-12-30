@@ -435,6 +435,38 @@ describe("turning renewal off and on", () => {
     expect(await eventsFor("customer.subscription.updated")).toMatchObject([{ autoRenew: true }]);
   });
 
+  it("moves the next charge without charging for the days in between, and keeps the new day", async () => {
+    const { ref, first } = await subscribe();
+    const due = first.periodEnd as Date;
+    const later = new Date(due.getTime() + 7 * 86_400_000);
+    await stripe.moveNextCharge(ref, later);
+    await stripe.moveNextCharge(ref, later);
+    await sim.flush();
+    // Stripe's own note about the free days is no payment.
+    expect(await eventsFor("invoice.paid")).toEqual([]);
+    expect(await stripe.getSnapshot(ref)).toMatchObject({ state: "active", autoRenew: true });
+    expect((await stripe.getSnapshot(ref)).payments).toHaveLength(1);
+    clock = new Date(later.getTime() - 60_000);
+    expect(await sim.advance(clock)).toBe(0);
+    clock = new Date(later.getTime() + 60_000);
+    expect(await sim.advance(clock)).toBe(1);
+    expect(await eventsFor("invoice.paid")).toMatchObject([
+      { kind: "renewal", amountMinor: first.amountMinor, periodStart: later },
+    ]);
+  });
+
+  it("explains a date Stripe cannot move to, and a subscription that does not renew", async () => {
+    const { ref } = await subscribe();
+    const far = new Date(clock.getTime() + 731 * 86_400_000);
+    await expect(stripe.moveNextCharge(ref, far)).rejects.toMatchObject({ code: "date_too_far" });
+    await stripe.setAutoRenew(ref, false);
+    await expect(
+      stripe.moveNextCharge(ref, new Date(clock.getTime() + 60 * 86_400_000)),
+    ).rejects.toMatchObject({
+      code: "subscription_ended",
+    });
+  });
+
   it("reports the end of a cancelled subscription", async () => {
     const { ref } = await subscribe();
     await stripe.setAutoRenew(ref, false);

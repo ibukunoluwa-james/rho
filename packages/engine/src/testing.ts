@@ -48,6 +48,9 @@ export class FakeProvider implements PaymentProvider {
   readonly charges: RenewalRequest[] = [];
   readonly ended: string[] = [];
   readonly refunds: string[] = [];
+  /** The new dates of charges we moved, and each time renewal was switched. */
+  readonly moved: Date[] = [];
+  readonly renewalSet: boolean[] = [];
   account: AccountCheck = { ok: true, country: "NG", problems: [] };
   onCharge: (req: RenewalRequest) => RenewalResult | Promise<RenewalResult> = () => ({
     ok: false,
@@ -93,9 +96,14 @@ export class FakeProvider implements PaymentProvider {
     this.charges.push(req);
     return this.onCharge(req);
   }
-  async setAutoRenew() {
+  async setAutoRenew(_ref: MembershipBillingRef, autoRenew: boolean) {
     this.#up();
+    this.renewalSet.push(autoRenew);
   }
+  moveNextCharge?: NonNullable<PaymentProvider["moveNextCharge"]> = async (_ref, date) => {
+    this.#up();
+    this.moved.push(date);
+  };
   async endSubscription(ref: MembershipBillingRef) {
     this.#up();
     if (ref.subscriptionId) this.ended.push(ref.subscriptionId);

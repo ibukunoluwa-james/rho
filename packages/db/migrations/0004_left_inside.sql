@@ -1,0 +1,1 @@
+ALTER TABLE "gap_runs" ADD COLUMN "left_inside" jsonb DEFAULT '[]'::jsonb NOT NULL;

@@ -7,6 +7,7 @@ import {
   getOpenState,
   type OpenState,
   type PlanRow,
+  paymentPendingSince,
   planLabel,
   refusePurchase,
 } from "@rho/engine";
@@ -15,9 +16,13 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { checkoutAction } from "@/app/join/actions.ts";
-import { ActionForm, Submit } from "@/components/form.tsx";
+import { MemberHead } from "@/components/building.tsx";
+import { PayButton } from "@/components/chosen-plan.tsx";
+import { Contact } from "@/components/contact.tsx";
+import { ActionForm, Wrong } from "@/components/form.tsx";
+import { LocalTime } from "@/components/local-time.tsx";
 import { MemberSignIn, SignedInAs } from "@/components/member/sign-in.tsx";
-import { Shell } from "@/components/shell.tsx";
+import { appName, Shell } from "@/components/shell.tsx";
 import { Field, Notice } from "@/components/ui.tsx";
 import { COUNTRIES } from "@/lib/countries.ts";
 import { PLACE_NAME, PLATFORM_NAME } from "@/lib/history.ts";
@@ -55,12 +60,18 @@ export default async function Join({ params, searchParams }: Props) {
         ? "You did not finish signing in with Discord. Nothing was changed."
         : null);
   return (
-    <Shell narrow>
-      <p className="mt-4 text-soft">{`A paid ${PLATFORM_NAME[c.platform]} ${PLACE_NAME[c.platform]}`}</p>
-      <h1 className="text-title break-words font-bold" data-testid="join-name">
-        {c.name}
-      </h1>
-      {c.description && <p className="mt-3 whitespace-pre-line break-words text-lg">{c.description}</p>}
+    <Shell
+      narrow
+      hero={
+        <MemberHead state="off">
+          <p className="text-soft">{`A paid ${PLATFORM_NAME[c.platform]} ${PLACE_NAME[c.platform]}`}</p>
+          <h1 className="text-title mt-1 break-words font-bold" data-testid="join-name">
+            {c.name}
+          </h1>
+          {c.description && <p className="mt-3 whitespace-pre-line break-words text-lg">{c.description}</p>}
+        </MemberHead>
+      }
+    >
       {message && (
         <div className="mt-6">
           <Notice testId="join-note">{message}</Notice>
@@ -69,7 +80,14 @@ export default async function Join({ params, searchParams }: Props) {
       {c.platform === "telegram" ? (
         <TelegramJoin ctx={ctx} c={c} open={open} />
       ) : (
-        <WebJoin ctx={ctx} c={c} platform={c.platform} open={open} />
+        <WebJoin
+          ctx={ctx}
+          c={c}
+          platform={c.platform}
+          open={open}
+          chosen={first(q.plan)}
+          canceled={first(q.payment) === "canceled"}
+        />
       )}
       <Terms c={c} />
     </Shell>
@@ -82,18 +100,21 @@ async function TelegramJoin({ ctx, c, open }: { ctx: Ctx; c: CommunityRow; open:
   if (!open.open || !link)
     return <Closed c={c} message={open.message ?? "This community is not open yet."} />;
   return (
-    <div className="room mt-8 p-5 sm:p-6">
-      <p>You choose a plan, pay with Telegram Stars and join, all inside Telegram.</p>
-      <a
-        className="btn btn-main mt-4"
-        href={link}
-        target="_blank"
-        rel="noreferrer"
-        data-testid="open-telegram"
-      >
-        Open in Telegram
-      </a>
-    </div>
+    <>
+      <PlanList plans={open.plans} />
+      <div className="mt-6">
+        <p>You choose, pay and join inside Telegram. You can get Stars there too.</p>
+        <a
+          className="btn btn-main mt-4"
+          href={link}
+          target="_blank"
+          rel="noreferrer"
+          data-testid="open-telegram"
+        >
+          Open in Telegram
+        </a>
+      </div>
+    </>
   );
 }
 
@@ -102,11 +123,17 @@ async function WebJoin({
   c,
   platform,
   open,
+  chosen,
+  canceled,
 }: {
   ctx: Ctx;
   c: CommunityRow;
   platform: "discord" | "whatsapp";
   open: OpenState;
+  /** The plan they had picked before they went to the payment page and came back. */
+  chosen: string;
+  /** They pressed "back" on the payment page, so nothing is on its way. */
+  canceled: boolean;
 }) {
   const session = await currentMember();
   const me = session?.identity.platform === c.platform ? session : null;
@@ -139,24 +166,49 @@ async function WebJoin({
   const plans = open.plans.filter(
     (p) => !m || refusePurchase({ ...m, authorizationEnc: null }, p, now) === null,
   );
+  const later = m?.paidThrough ? open.plans.filter((p) => !plans.includes(p)) : [];
+  const pending = m && !canceled ? await paymentPendingSince(ctx, m.id) : null;
+  const canResume =
+    m?.desired === "in" &&
+    m.planKind === "renewing" &&
+    !m.autoRenew &&
+    !m.billingEndRequestedAt &&
+    m.paidThrough !== null &&
+    m.paidThrough > now;
+  const why = later.length > 0 && m?.paidThrough && !m.autoRenew && !m.banned && (
+    <div className="mt-4">
+      <Notice testId="plans-later">
+        {canResume ? (
+          <>
+            Want to stay on your plan?{" "}
+            <Link className="link" href={`${here}/status`} data-testid="resume">
+              Turn renewal on again
+            </Link>
+            . You pay nothing before your time ends.
+          </>
+        ) : (
+          <>
+            {new Intl.ListFormat("en").format(later.map((p) => p.name))} can be started on your last day,{" "}
+            <LocalTime at={m.paidThrough} />, so you do not pay twice for the same time.
+          </>
+        )}
+      </Notice>
+    </div>
+  );
   if (plans.length === 0)
-    return statusLink || <Closed c={c} message="There is no plan you can buy right now." />;
+    return statusLink ? (
+      <>
+        {statusLink}
+        {why}
+      </>
+    ) : (
+      <Closed c={c} message="There is no plan you can buy right now." />
+    );
 
   if (!me)
     return (
       <>
-        <section className="mt-8" aria-labelledby="plans">
-          <h2 id="plans" className="text-xl font-bold">
-            {plans.length === 1 ? "What it costs" : "Plans"}
-          </h2>
-          <ul className="room mt-3 divide-y divide-line">
-            {plans.map((p) => (
-              <li key={p.id} className="p-4" data-testid="join-plan">
-                <PlanText plan={p} />
-              </li>
-            ))}
-          </ul>
-        </section>
+        <PlanList plans={plans} />
         <section className="mt-8" aria-labelledby="start">
           <h2 id="start" className="text-xl font-bold">
             {platform === "discord"
@@ -178,6 +230,18 @@ async function WebJoin({
   return (
     <>
       {statusLink}
+      {pending && (
+        <div className="mt-4">
+          <Notice title="Did you already pay?" testId="maybe-paid">
+            You opened the payment page on <LocalTime at={pending} />. If you finished paying there, wait for
+            it to be confirmed and do not pay again.{" "}
+            <Link className="link" href={`${here}/status?paid=1`}>
+              See if it arrived
+            </Link>
+          </Notice>
+        </div>
+      )}
+      {why}
       <div className="mt-8">
         <SignedInAs name={me.identity.username ?? me.identity.externalUserId} back={here} />
       </div>
@@ -190,7 +254,7 @@ async function WebJoin({
         <fieldset>
           <legend className="text-xl font-bold">{plans.length === 1 ? "Your plan" : "Choose a plan"}</legend>
           <div className="mt-3 grid gap-2">
-            {plans.map((p, i) => (
+            {plans.map((p) => (
               <label
                 key={p.id}
                 className="flex gap-3 rounded-control border border-edge bg-room p-4 has-checked:border-ink has-checked:bg-glow"
@@ -201,13 +265,16 @@ async function WebJoin({
                   name="plan"
                   value={p.id}
                   required
-                  defaultChecked={i === 0}
+                  data-missing="Please choose a plan."
+                  // With a choice to make, nobody ends up in a plan that renews without picking it.
+                  defaultChecked={plans.length === 1 || p.id === chosen}
                   className="choice"
                 />
                 <PlanText plan={p} />
               </label>
             ))}
           </div>
+          <Wrong name="plan" />
         </fieldset>
         <fieldset className="space-y-4">
           <legend className="text-xl font-bold">Your details</legend>
@@ -251,6 +318,7 @@ async function WebJoin({
                 name="country"
                 autoComplete="country"
                 required
+                data-missing="Please choose your country."
                 defaultValue={me.member.country ?? ""}
                 className="field"
                 data-testid="join-country"
@@ -267,23 +335,65 @@ async function WebJoin({
             )}
           </Field>
         </fieldset>
-        <label className="flex gap-3">
-          <input type="checkbox" name="agreed" required className="choice" data-testid="join-agree" />
-          <span>
-            I agree to the{" "}
-            <a className="link" href="#terms">
-              terms below
-            </a>
-            , and that the organiser of {c.name} gets my name, email address and country.
-          </span>
-        </label>
-        <Submit busy="Opening the payment page…" testId="join-pay">
-          Continue to payment
-        </Submit>
+        <div>
+          <label className="flex gap-3">
+            <input
+              type="checkbox"
+              name="agreed"
+              required
+              data-missing="Please tick this box if you agree. Without it you cannot join."
+              className="choice"
+              data-testid="join-agree"
+            />
+            <span>
+              I agree to the{" "}
+              <a className="link" href="#terms">
+                terms below
+              </a>
+              , and that the organiser of {c.name} gets my name, email address and country. {appName()} keeps
+              them for the organiser, as the{" "}
+              <Link className="link" href="/privacy" target="_blank">
+                privacy page
+              </Link>{" "}
+              says.
+            </span>
+          </label>
+          <Wrong name="agreed" />
+        </div>
+        <PayButton
+          plans={plans.map((p) => ({
+            id: p.id,
+            price: formatMoney(p.amountMinor, p.currency),
+            text: `${p.name}, ${formatMoney(p.amountMinor, p.currency)} ${planLabel(p)}. ${HOW_LONG[p.kind]}`,
+          }))}
+          chosen={plans.length === 1 ? (plans[0]?.id ?? null) : chosen || null}
+        />
       </ActionForm>
     </>
   );
 }
+
+function PlanList({ plans }: { plans: readonly PlanRow[] }) {
+  return (
+    <section className="mt-8" aria-labelledby="plans">
+      <h2 id="plans" className="text-xl font-bold">
+        {plans.length === 1 ? "What it costs" : "Plans"}
+      </h2>
+      <ul className="room mt-3 divide-y divide-line">
+        {plans.map((p) => (
+          <li key={p.id} className="p-4" data-testid="join-plan">
+            <PlanText plan={p} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const HOW_LONG = {
+  renewing: "Renews on its own until you turn it off.",
+  fixed: "You pay once. It ends by itself.",
+} as const;
 
 function PlanText({ plan: p }: { plan: PlanRow }) {
   return (
@@ -293,11 +403,7 @@ function PlanText({ plan: p }: { plan: PlanRow }) {
         <span className="font-semibold">{`${formatMoney(p.amountMinor, p.currency)} ${planLabel(p)}`}</span>
       </span>
       {p.description && <span className="mt-1 block break-words">{p.description}</span>}
-      <span className="mt-1 block text-[0.9375rem] text-soft">
-        {p.kind === "renewing"
-          ? "Renews on its own until you turn it off."
-          : "You pay once. It ends by itself."}
-      </span>
+      <span className="mt-1 block text-[0.9375rem] text-soft">{HOW_LONG[p.kind]}</span>
     </span>
   );
 }
@@ -306,9 +412,13 @@ function Closed({ c, message }: { c: CommunityRow; message: string }) {
   return (
     <div className="mt-8" data-testid="join-closed">
       <Notice title={message}>
-        {c.supportContact
-          ? `Questions? Contact the organiser: ${c.supportContact}`
-          : "Please ask the person who sent you this link."}
+        {c.supportContact ? (
+          <>
+            Questions? Contact the organiser: <Contact value={c.supportContact} />
+          </>
+        ) : (
+          "Please ask the person who sent you this link."
+        )}
       </Notice>
     </div>
   );
@@ -326,7 +436,7 @@ function Terms({ c }: { c: CommunityRow }) {
           You are inside for as long as you have paid. When your paid time ends, your access ends too, without
           anybody pressing a button.
         </li>
-        <li>{`If a renewal payment fails, you have ${c.renewalWindowHours} hours to fix it before your access ends.`}</li>
+        <li>{`If a renewal payment fails, you have ${c.renewalWindowHours <= 24 ? `${c.renewalWindowHours} hours` : `${Math.round(c.renewalWindowHours / 24)} days`} to fix it before your access ends.`}</li>
         <li>You can turn off renewal at any time and keep the time you paid for.</li>
         {c.platform === "whatsapp" && (
           <li>The organiser lets you in and removes you by hand, so both can take a little while.</li>
@@ -341,7 +451,9 @@ function Terms({ c }: { c: CommunityRow }) {
         </div>
       )}
       {c.supportContact && (
-        <p className="mt-4 text-soft">Questions? Contact the organiser: {c.supportContact}</p>
+        <p className="mt-4 text-soft">
+          Questions? Contact the organiser: <Contact value={c.supportContact} />
+        </p>
       )}
     </section>
   );

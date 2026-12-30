@@ -6,6 +6,7 @@ import { formatMoney } from "@rho/core";
 export type MemberMessageKind =
   | "join_ready"
   | "joined"
+  | "paid_again"
   | "join_problem"
   | "renewal_failed"
   | "renewal_off"
@@ -35,6 +36,7 @@ export type CreatorMessageKind =
   | "billing_past_due"
   | "trial_ending"
   | "joining_closed"
+  | "plan_refused"
   | "claim_finished";
 
 export interface MemberFacts {
@@ -44,6 +46,10 @@ export interface MemberFacts {
   paidThrough: Date | null;
   renews: boolean;
   removeAt: Date | null;
+  /** They have a renewing plan and only turned renewal off, so one tap keeps them in. */
+  canResume?: boolean;
+  /** "17 hours" or "3 days" until then. Not everybody knows what UTC is on their own clock. */
+  left?: string | null;
   desiredReason: string;
   joinUrl: string | null;
   statusUrl: string;
@@ -60,6 +66,13 @@ export interface Rendered extends OutgoingMessage {
 export function formatDate(d: Date | null): string {
   if (!d) return "the end of your paid time";
   return `${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(d)} UTC`;
+}
+
+export function timeLeft(until: Date | null, now: Date): string | null {
+  const hours = until ? Math.floor((until.getTime() - now.getTime()) / 3_600_000) : 0;
+  if (hours < 1) return null;
+  const [n, unit] = hours < 48 ? [hours, "hour"] : [Math.floor(hours / 24), "day"];
+  return `${n} more ${unit}${n === 1 ? "" : "s"}`;
 }
 
 const PLACE = { discord: "server", telegram: "group", whatsapp: "group" } as const;
@@ -87,6 +100,14 @@ export function memberMessage(kind: MemberMessageKind, f: MemberFacts): Rendered
         text: `${hello}you're in. Welcome to ${f.community}!`,
         buttons: [{ label: "See your membership", url: f.statusUrl }],
       };
+    case "paid_again":
+      return {
+        subject: `Payment received for ${f.community}`,
+        text: `${hello}we received your payment for ${f.community}. ${
+          f.renews ? "Your membership renews on" : "You have access until"
+        } ${formatDate(f.paidThrough)}. You do not have to do anything.${help}`,
+        buttons: [{ label: "See your membership", url: f.statusUrl }],
+      };
     case "join_problem":
       return {
         subject: `We could not add you to ${f.community}`,
@@ -96,10 +117,16 @@ export function memberMessage(kind: MemberMessageKind, f: MemberFacts): Rendered
     case "renewal_failed":
       return {
         subject: `Your ${f.community} renewal did not go through`,
-        text: `${hello}we could not renew your membership of ${f.community}. You keep your access until ${formatDate(f.removeAt)}. Please update your payment before then.${help}`,
+        text: `${hello}we could not renew your membership of ${f.community}. You keep your access ${f.left ? `for ${f.left}, ` : ""}until ${formatDate(f.removeAt)}. Please update your payment before then.${help}`,
         buttons: [{ label: "Fix payment", url: f.updateUrl ?? f.statusUrl }],
       };
     case "renewal_off":
+      if (f.desiredReason === "exempt")
+        return {
+          subject: `You have a free place in ${f.community}`,
+          text: `${hello}the organiser gave you a free place in ${f.community}${f.removeAt ? ` until ${formatDate(f.removeAt)}` : ""}. Your plan does not renew any more, so you are not charged again.`,
+          buttons: [{ label: "See your membership", url: f.statusUrl }],
+        };
       return {
         subject: `Your ${f.community} membership will not renew`,
         text: `${hello}your membership of ${f.community} will not renew. You keep your access until ${formatDate(f.paidThrough)}.`,
@@ -110,8 +137,18 @@ export function memberMessage(kind: MemberMessageKind, f: MemberFacts): Rendered
     case "ending_1d":
       return {
         subject: `Your ${f.community} membership ends soon`,
-        text: `${hello}your membership of ${f.community} ends on ${formatDate(f.removeAt)}. Want to stay? You can renew now, and no time is lost.${help}`,
-        buttons: [{ label: "Stay a member", url: f.rejoinUrl }],
+        text: `${hello}your membership of ${f.community} ends on ${formatDate(f.removeAt)}. Want to stay? ${
+          f.canResume
+            ? "Turn renewal on again. You pay nothing before that date."
+            : kind === "ending_1d"
+              ? "You can choose a plan now, and no time is lost."
+              : "A one-time pass can be added now, and starts when this time ends. A plan that renews can be started on the last day."
+        }${help}`,
+        buttons: [
+          f.canResume
+            ? { label: "Turn renewal on again", url: f.statusUrl }
+            : { label: "Stay a member", url: f.rejoinUrl },
+        ],
       };
     case "join_10m":
     case "join_24h":
@@ -226,7 +263,7 @@ export function creatorMessage(kind: CreatorMessageKind, f: CreatorFacts): Rende
     case "first_report":
       return {
         subject: `${f.community}: your first member check is ready`,
-        text: `We compared the community with the paid list. ${n("count")} people inside have no paid time. Nobody was removed. Look at the list, then turn on automatic removal.`,
+        text: `We compared the community with the paid list. ${n("count")} people inside have no paid time. Nobody was removed.${n("waiting") > 0 ? " Some of them may be people from your own list, who did not claim their place yet." : ""} Look at the list, then turn on automatic removal.`,
         buttons: open("/checks", "Look at the list"),
       };
     case "unknown_members":
@@ -264,6 +301,12 @@ export function creatorMessage(kind: CreatorMessageKind, f: CreatorFacts): Rende
         subject: "New people cannot join your communities now",
         text: `${d.why === "trial" ? "Your free trial is over." : "Your subscription has ended."} Your members keep their access and removals keep running. Start your subscription and people can join again straight away.`,
         buttons: [{ label: "Start your subscription", url: String(d.url ?? f.dashboardUrl) }],
+      };
+    case "plan_refused":
+      return {
+        subject: `${f.community}: nobody can buy ${String(d.plan)}`,
+        text: `Somebody tried to buy ${String(d.plan)}, but the payment page did not open. ${String(d.reason)}`,
+        buttons: open("/plans", "Look at your plans"),
       };
     case "claim_finished":
       return {

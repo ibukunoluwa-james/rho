@@ -326,14 +326,14 @@ it("leaves no trace of a person who asked to be deleted", async () => {
 it("stops saying that a payment is being confirmed once it is, or once the payment page is too old", async () => {
   await start();
   const ada = await w.visitor("ada");
-  expect(await engine.isPaymentPending(w.ctx, ada.membershipId)).toBe(true);
+  expect(await engine.paymentPendingSince(w.ctx, ada.membershipId)).not.toBeNull();
   await w.pay(ada);
-  expect(await engine.isPaymentPending(w.ctx, ada.membershipId)).toBe(false);
+  expect(await engine.paymentPendingSince(w.ctx, ada.membershipId)).toBeNull();
   w.jump(MINUTE);
   await w.offer(ada.membershipId, w.pass);
-  expect(await engine.isPaymentPending(w.ctx, ada.membershipId)).toBe(true);
-  w.jump(26 * HOUR);
-  expect(await engine.isPaymentPending(w.ctx, ada.membershipId)).toBe(false);
+  expect(await engine.paymentPendingSince(w.ctx, ada.membershipId)).not.toBeNull();
+  w.jump(8 * DAY);
+  expect(await engine.paymentPendingSince(w.ctx, ada.membershipId)).toBeNull();
 });
 
 it("tells a creator once before the free trial ends, and once when new people can no longer join", async () => {
@@ -375,4 +375,38 @@ it("gives a connection back when the database goes away just as a transaction st
   ).rejects.toThrow("no");
   expect((await db.select().from(s.creators))[0]?.name).not.toBe("Undone");
   await pool.end();
+});
+
+it("does not make, open or sell a WhatsApp community where members cannot prove their number", async () => {
+  await start({ platform: "whatsapp" });
+  expect(engine.canCheckPhones(w.ctx)).toBe(false);
+  await expect(
+    engine.createCommunity(w.ctx, w.creator.id, { name: "Kitchen table", platform: "whatsapp" }),
+  ).rejects.toThrow(/not available here yet/);
+  expect((await engine.getOpenState(w.ctx, w.community)).open).toBe(false);
+  const setup = await engine.getSetup(w.ctx, w.creator.id, w.community.id);
+  expect(setup.steps.find((x) => x.key === "health")).toMatchObject({ done: false });
+});
+
+it("offers a reminder that really works: renewal for a renewing plan, a plan for everybody else", async () => {
+  await start();
+  const facts: engine.MemberFacts = {
+    community: "Night Owls",
+    name: "Ada",
+    platform: "discord",
+    paidThrough: null,
+    renews: false,
+    removeAt: null,
+    desiredReason: "paid",
+    joinUrl: null,
+    statusUrl: "https://rho.test/status",
+    rejoinUrl: "https://rho.test/join",
+    updateUrl: null,
+    support: null,
+    accessError: null,
+  };
+  const resume = engine.memberMessage("ending_7d", { ...facts, canResume: true });
+  expect(resume.buttons).toEqual([{ label: "Turn renewal on again", url: facts.statusUrl }]);
+  expect(engine.memberMessage("ending_7d", facts).text).not.toContain("You can choose a plan now");
+  expect(engine.memberMessage("ending_1d", facts).text).toContain("You can choose a plan now");
 });

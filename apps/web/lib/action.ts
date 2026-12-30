@@ -1,13 +1,13 @@
 import "server-only";
 import { PermanentError, TemporaryError } from "@rho/core";
-import { errorText } from "@rho/engine";
+import { errorText, UserError } from "@rho/engine";
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import type { ActionResult } from "@/lib/action-result.ts";
 import { getCtx } from "@/lib/runtime.ts";
 
 export const ok = (message?: string): ActionResult => ({ ok: true, message });
-export const fail = (message: string): ActionResult => ({ ok: false, message });
+export const fail = (message: string, field?: string): ActionResult => ({ ok: false, message, field });
 
 const GENERIC = "Something went wrong on our side. Nothing was changed. Please try again in a minute.";
 
@@ -22,6 +22,12 @@ export async function explain(name: string, err: unknown): Promise<string> {
     : GENERIC;
 }
 
+function fieldOf(err: unknown): string | undefined {
+  if (err instanceof UserError) return err.field;
+  const [name] = err instanceof z.ZodError ? (err.issues[0]?.path ?? []) : [];
+  return typeof name === "string" ? name : undefined;
+}
+
 /** Wraps a server action, so every failure turns into a message. */
 export async function act(
   name: string,
@@ -32,6 +38,6 @@ export async function act(
   } catch (err) {
     // Redirects travel as errors inside Next.
     unstable_rethrow(err);
-    return fail(await explain(name, err));
+    return fail(await explain(name, err), fieldOf(err));
   }
 }
